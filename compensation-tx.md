@@ -41,33 +41,33 @@ graph TD
     classDef fail fill: #F8CECC, stroke: #B85450, color: #000
 
     subgraph sg1 ["1단계: 작업 생성 및 재고 차감 (Transaction 1)"]
-        A["요청 시작"]:::standard --> B{"Tx START"}:::decision
-        B --> C["1. payment_process 테이블에<br/>'PROCESSING' 상태로 작업 INSERT"]:::process
-        C --> D["2. stock 테이블 재고 차감"]:::process
-        D --> E{"Tx COMMIT"}:::decision
+        A["요청 시작"]:::standard --> B{"트랜잭션 시작"}:::decision
+        B --> C["작업 테이블에 'PROCESSING' 상태로 기록 생성"]:::process
+        C --> D["재고 테이블에서 수량 차감"]:::process
+        D --> E{"트랜잭션 커밋"}:::decision
     end
 
     E -- " 성공 " --> F["2단계: 외부 PG사 결제 처리"]:::standard
-    F --> G{결제 성공?}:::decision
+    F --> G{결제 성공 여부 확인}:::decision
 
     subgraph sg3 ["3단계: 작업 완료 (Transaction 2)"]
-        G -- " Yes " --> H_Success["Tx START"]:::decision
-        H_Success --> I_Success["payment_process 상태 'COMPLETED'로 UPDATE"]:::success
-        I_Success --> J_Success["orders 테이블 상태 '결제 완료'로 변경"]:::success
-        J_Success --> K_Success["Tx COMMIT"]:::decision
+        G -- " Yes " --> H_Success["트랜잭션 시작"]:::decision
+        H_Success --> I_Success["작업 상태를 'COMPLETED'로 업데이트"]:::success
+        I_Success --> J_Success["주문 상태를 '결제 완료'로 변경"]:::success
+        J_Success --> K_Success["트랜잭션 커밋"]:::decision
         K_Success --> L_End["종료"]:::standard
-        G -- " No " --> H_Fail["Tx START"]:::decision
-        H_Fail --> I_Fail["payment_process 상태 'FAILED'로 UPDATE"]:::fail
-        I_Fail --> J_Fail["[보상 트랜잭션]<br/>차감했던 재고 복구"]:::fail
-        J_Fail --> K_Fail["Tx COMMIT"]:::decision
+        G -- " No " --> H_Fail["트랜잭션 시작"]:::decision
+        H_Fail --> I_Fail["작업 상태를 'FAILED'로 업데이트"]:::fail
+        I_Fail --> J_Fail["[보상 트랜잭션] 차감했던 재고 복구"]:::fail
+        J_Fail --> K_Fail["트랜잭션 커밋"]:::decision
         K_Fail --> L_End
     end
 
     subgraph sg_recovery ["장애 복구 로직"]
-        Z["복구 로직 시작"]:::standard --> Y["payment_process 테이블에서<br/>'PROCESSING' 상태인 작업 조회"]:::process
-        Y --> X{"PG사에 실제 결제 성공 여부 조회 or 승인 요청"}:::decision
-        X -- " 결제 성공 상태 " --> H_Success
-        X -- " 결제 실패 상태 " --> H_Fail
+        Z["복구 로직 시작"]:::standard --> Y["작업 테이블에서 'PROCESSING' 상태인 항목 조회"]:::process
+        Y --> X{"PG사에 실제 결제 성공 여부 확인 또는 승인 요청"}:::decision
+        X -- " 결제 성공 " --> H_Success
+        X -- " 결제 실패 " --> H_Fail
     end
 ```
 

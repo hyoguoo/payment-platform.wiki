@@ -42,20 +42,20 @@ flowchart TD
     Client(["클라이언트"]):::client
 
     subgraph Outbox["Async 전략 (기본값)"]
-        O1["confirm() 호출"]:::process
-        O2["단일 TX: IN_PROGRESS + 재고 감소\n+ PaymentOutbox(PENDING)"]:::tx
-        O3(["202 Accepted\n← HTTP 스레드 즉시 해방"]):::response
-        O4["AFTER_COMMIT 이벤트 발행"]:::process
-        O5["channel.offer(orderId)\n비블로킹"]:::process
+        O1["결제 승인 요청 (confirm 호출)"]:::process
+        O2["단일 트랜잭션 실행 (재고 감소 및 Outbox 기록)"]:::tx
+        O3(["202 Accepted 응답 및 HTTP 스레드 즉시 해방"]):::response
+        O4["커밋 후 이벤트 발행 (AFTER_COMMIT)"]:::process
+        O5["워커 채널에 주문 ID 전달 (비블로킹)"]:::process
 
-        subgraph Workers["OutboxImmediateWorker (고성능/실시간)"]
-            W1["channel.take()\nblocking wait"]:::worker
-            W2["claimToInFlight\nREQUIRES_NEW TX"]:::tx
-            W3["Toss API 호출\n(HTTP 스레드와 분리)"]:::worker
-            W4["TX: PaymentEvent DONE\nPaymentOutbox DONE"]:::tx
+        subgraph Workers["실시간 비동기 워커 (Virtual Thread)"]
+            W1["채널 데이터 수신 대기 (Blocking wait)"]:::worker
+            W2["워커 작업 선점 (Locking)"]:::tx
+            W3["Toss API 호출 (HTTP 스레드와 분리된 환경)"]:::worker
+            W4["최종 상태 완료 처리 (Event 및 Outbox DONE)"]:::tx
         end
 
-        OFB["OutboxWorker\n폴링 폴백 (fixedDelay 2s)\n큐 오버플로우 / 서버 재시작 복구"]:::fallback
+        OFB["폴링 폴백 워커 (서버 재시작 또는 큐 포화 시 복구용)"]:::fallback
         O1 --> O2 --> O3
         O2 --> O4 --> O5
         O5 -->|" offer() true "| W1

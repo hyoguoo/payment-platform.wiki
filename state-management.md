@@ -49,17 +49,17 @@ stateDiagram-v2
     classDef done fill: #D5F5E3, color: #0E6251, stroke: #28B463
     classDef failed fill: #FADBD8, color: #7B241C, stroke: #E74C3C
     [*] --> READY: checkout 완료
-    READY --> IN_PROGRESS: executePayment()\npaymentKey 기록
-    READY --> FAILED: 재고 부족\n(handleStockFailure)
-    READY --> EXPIRED: expire()\n만료 스케줄러
-    IN_PROGRESS --> DONE: markPaymentAsDone()
-    IN_PROGRESS --> RETRYING: markPaymentAsRetrying()\n(Retryable 오류)
-    IN_PROGRESS --> FAILED: markPaymentAsFail()\n(Non-Retryable 오류 또는 재고 부족)
-    RETRYING --> DONE: markPaymentAsDone()\n(재시도 성공)
-    RETRYING --> RETRYING: markPaymentAsRetrying()\n(재시도 또 실패)
-    RETRYING --> FAILED: markPaymentAsFail()\n(재시도 한도 초과)
-    DONE --> CANCELED: cancel()
-    DONE --> PARTIAL_CANCELED: partialCancel()
+    READY --> IN_PROGRESS: 결제 승인 요청 및 키 기록
+    READY --> FAILED: 재고 부족으로 인한 실패
+    READY --> EXPIRED: 결제 만료 (스케줄러 처리)
+    IN_PROGRESS --> DONE: 결제 완료 처리
+    IN_PROGRESS --> RETRYING: 재시도 대기 (일시적 오류 발생)
+    IN_PROGRESS --> FAILED: 최종 실패 처리 (영구적 오류 또는 재고 부족)
+    RETRYING --> DONE: 재시도 성공 및 완료 처리
+    RETRYING --> RETRYING: 추가 재시도 대기
+    RETRYING --> FAILED: 최종 실패 처리 (재시도 한도 초과)
+    DONE --> CANCELED: 전액 취소 실행
+    DONE --> PARTIAL_CANCELED: 부분 취소 실행
     class READY ready
     class IN_PROGRESS inprogress
     class RETRYING retrying
@@ -90,12 +90,12 @@ stateDiagram-v2
     classDef inflight fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
     classDef done fill: #D5F5E3, color: #0E6251, stroke: #28B463
     classDef failed fill: #FADBD8, color: #7B241C, stroke: #E74C3C
-    [*] --> PENDING: createPendingRecord()\n(confirm() TX 내)
-    PENDING --> IN_FLIGHT: claimToInFlight()\nWHERE nextRetryAt IS NULL OR ≤ NOW()\nREQUIRES_NEW TX (즉시 커밋)
-    IN_FLIGHT --> DONE: toDone()
-    IN_FLIGHT --> PENDING: incrementRetryCount(policy, now)\nnextRetryAt 설정 후 PENDING 복원
-    IN_FLIGHT --> FAILED: toFailed()
-    PENDING --> PENDING: IN_FLIGHT 타임아웃 복구\nrecoverTimedOutInFlightRecords()\n5분 초과 시 PENDING 복원
+    [*] --> PENDING: Outbox 레코드 생성 (승인 트랜잭션 내)
+    PENDING --> IN_FLIGHT: 워커 작업 점유 (재시도 대상 선점)
+    IN_FLIGHT --> DONE: 성공 완료 처리
+    IN_FLIGHT --> PENDING: 재시도 횟수 증가 및 대기 상태 복원
+    IN_FLIGHT --> FAILED: 최종 실패 처리
+    PENDING --> PENDING: 타임아웃된 작업 대기 상태로 복구 (5분 초과)
     class PENDING pending
     class IN_FLIGHT inflight
     class DONE done
@@ -148,22 +148,22 @@ flowchart TD
     classDef retryable fill: #FEF5E7, color: #7E5109, stroke: #F39C12
     classDef nonretryable fill: #FADBD8, color: #7B241C, stroke: #E74C3C
     classDef action fill: #EBF5FB, color: #21618C, stroke: #3498DB
-    CONFIRM["Toss API POST /confirm"]
-    CONFIRM -->|" HTTP 200\nstatus=DONE "| SUCCESS["PaymentConfirmResultStatus.SUCCESS"]
-    CONFIRM -->|" HTTP 4xx/5xx\n오류 코드 수신 "| CLASSIFY{"isRetryable(errorCode)?"}
-    CONFIRM -->|" 네트워크 타임아웃\n연결 실패 "| RETRYABLE["PaymentConfirmResultStatus.RETRYABLE_FAILURE"]
-    CLASSIFY -->|" Yes (일시 장애) "| RETRYABLE
-    CLASSIFY -->|" No (영구 실패) "| NON_RETRYABLE["PaymentConfirmResultStatus.NON_RETRYABLE_FAILURE"]
-    SUCCESS --> S1["executePaymentSuccessCompletionWithOutbox()\n⎿ Outbox: IN_FLIGHT → DONE\n⎿ PaymentEvent: → DONE"]
-    NON_RETRYABLE --> NR1["executePaymentFailureCompensationWithOutbox()\n⎿ Outbox: IN_FLIGHT → FAILED\n⎿ increaseStockForOrders() — 재고 복원\n⎿ PaymentEvent: → FAILED"]
-    RETRYABLE --> RETRY_CHECK{"policy.isExhausted(retryCount)?"}
-    RETRY_CHECK -->|" No (retryCount < maxAttempts) "| RETRY["executePaymentRetryWithOutbox()\n⎿ Outbox: IN_FLIGHT → PENDING\n nextRetryAt = now + backoff\n⎿ PaymentEvent: → RETRYING"]
-    RETRY_CHECK -->|" Yes (한도 초과) "| NR1
-    RETRY -->|" nextRetryAt 도달 후 재처리 "| CONFIRM
+    CONFIRM["Toss API 승인 요청"]
+    CONFIRM -->|" 성공 응답 수신 "| SUCCESS["성공 완료 상태"]
+    CONFIRM -->|" 오류 코드 수신 "| CLASSIFY{"재시도 가능 여부 확인"}
+    CONFIRM -->|" 네트워크 타임아웃 또는 연결 실패 "| RETRYABLE["재시도 가능 실패 상태"]
+    CLASSIFY -->|" 일시적 장애 "| RETRYABLE
+    CLASSIFY -->|" 영구적 실패 "| NON_RETRYABLE["영구 실패 상태"]
+    SUCCESS --> S1["결제 성공 완료 처리 (Outbox 및 Event 상태 DONE으로 변경)"]
+    NON_RETRYABLE --> NR1["결제 실패 보상 처리 (재고 복구 및 FAILED로 변경)"]
+    RETRYABLE --> RETRY_CHECK{"재시도 한도 초과 확인"}
+    RETRY_CHECK -->|" 한도 내 (재시도 진행) "| RETRY["결제 재시도 예약 (백오프 적용 및 RETRYING으로 변경)"]
+    RETRY_CHECK -->|" 한도 초과 "| NR1
+    RETRY -->|" 재시도 시점 도달 시 "| CONFIRM
     class SUCCESS success
     class RETRYABLE retryable
     class NON_RETRYABLE nonretryable
-class S1,NR1,RETRY action
+    class S1,NR1,RETRY action
 ```
 
 ### 상태별 전체 예외 시나리오
@@ -217,12 +217,12 @@ sequenceDiagram
     participant DB as Our Database
     participant W as OutboxWorker
     Note over PG, DB: [장애 발생 시나리오]
-    W ->> PG: confirm() 호출 (성공 혹은 실패 응답 수신)
+    W ->> PG: 결제 승인 확인 요청 (성공 혹은 실패 응답 수신)
     W ->> DB: 로직 처리 중 서버 장애 (TX 롤백)
-    Note right of DB: Outbox: IN_FLIGHT 고착<br/>결과 기록 유실
+    Note right of DB: Outbox: IN_FLIGHT 상태 고착<br/>결과 기록 유실
     Note over PG, DB: [복구 메커니즘 가동]
-    W ->> DB: recoverTimedOutInFlightRecords()<br/>(5분 경과 레코드 감지)
-    DB -->> W: IN_FLIGHT → PENDING 복구
+    W ->> DB: 타임아웃 레코드 감지 (5분 경과)
+    DB -->> W: IN_FLIGHT → PENDING 상태 복구
     Note over PG, DB: [재처리 및 상태 동기화]
     W ->> PG: confirm() 재호출 (동일 주문)
     PG -->> W: 기존 처리 결과 반환 (DONE or FAILED)

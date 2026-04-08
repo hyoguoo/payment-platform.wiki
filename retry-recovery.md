@@ -44,15 +44,15 @@ Toss API 오류는 두 가지로 분류된다:
 flowchart TD
     START([복구 스케줄러 실행])
     DB[(DB)]
-    FETCH[UNKNOWN 상태 결제 조회\n일정 시간 경과 기준]
-    CHECK_COUNT{재시도 횟수\n5회 미만?}
+    FETCH[UNKNOWN 상태 결제 조회 (일정 시간 경과 기준)]
+    CHECK_COUNT{재시도 횟수 5회 미만 여부}
     INC_COUNT[재시도 횟수 증가]
     REQUEST[Toss API 승인 재시도]
-    CHECK_SUCCESS{성공 여부}
-    CHECK_RETRY{재시도 가능 오류?}
-    DONE[DONE 처리]:::green
-    FAILED[FAILED 처리\n보상 트랜잭션 실행]:::red
-    UNKNOWN[UNKNOWN 유지\n다음 사이클 대기]:::yellow
+    CHECK_SUCCESS{성공 여부 확인}
+    CHECK_RETRY{재시도 가능 오류 여부}
+    DONE[DONE 완료 처리]:::green
+    FAILED[FAILED 실패 처리 및 보상 트랜잭션 실행]:::red
+    UNKNOWN[UNKNOWN 상태 유지 및 다음 사이클 대기]:::yellow
     START --> FETCH
     DB -. " UNKNOWN 상태 조회 " .-> FETCH
     FETCH --> CHECK_COUNT

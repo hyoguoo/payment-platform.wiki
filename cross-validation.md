@@ -36,7 +36,7 @@ sequenceDiagram
     T ->> T: 카드사 결제 인증
     T -->> C: 성공 리다이렉트 (paymentKey, orderId, amount)
     C ->> S: 결제 승인 요청 (paymentKey, orderId, amount)
-    S ->> S: 결제 / 주문 정보 양방향 검증 ①②③
+    S ->> S: 결제 / 주문 정보 양방향 검증
     S ->> T: 결제 승인
     T -->> S: 승인 성공 반환
     S ->> S: DB 업데이트
