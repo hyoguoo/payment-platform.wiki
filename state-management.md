@@ -1,4 +1,4 @@
-# 결제 상태 관리 — 도메인 상태 머신과 백오프 기반 재시도
+# 결제 상태 관리 — 도메인 상태 머신과 장애 내성 복구 체계
 
 > Phase 5 · 비동기 결제 아키텍처 전환
 
@@ -10,15 +10,19 @@ Phase 5에서 동기 결제 처리 구조를 비동기 Outbox 아키텍처로 �
 
 ### 기존 구현 문제
 
-1. 재시도 중 상태를 구분할 수 없음: `RETRYING` 상태 부재로 "첫 시도 대기"와 "재시도 대기"가 모두 `IN_PROGRESS`로 표현되어 운영 중 재시도 현황 파악 불가
+1. 재시도 중 상태를 구분할 수 없음: `UNKNOWN` 상태가 "알 수 없는 상태"와 "재시도 대기"를 모두 표현하며, 복구 대상이 `IN_PROGRESS`와 `UNKNOWN` 두 상태에 분산
 2. 재시도 정책이 하드코딩: `RETRYABLE_LIMIT = 5`가 여러 곳에 분산, Backoff 간격 없이 고정 폴링 주기로만 재시도하여 장애 시 PG에 부하 집중
-3. 실패 분류 기준이 예외 타입: 도메인 결과값(`PaymentConfirmResult`)이 있음에도 `PaymentToss*RetryableException` 재변환하여 흐름 파악이 어려움
+3. 실패 분류 기준이 예외 타입: 도메인 결과값(`PaymentConfirmResult`)이 있음에도 예외로 재변환하여 흐름 파악이 어려움
+4. PG 상태를 조회하지 않는 복구 사이클: 무조건 승인 요청을 재발행하여 이전 호출이 성공했는지 알 수 없는 구조
 
-이 작업에서 세 가지를 동시에 해결했다.
+이 작업에서 다음을 함께 해결했다.
 
-- `RETRYING` 상태 추가 및 `retryCount` 활용
+- `UNKNOWN` → `RETRYING` 상태 변경 및 `QUARANTINED` 상태 추가
 - `RetryPolicy` 도메인 객체 + `application.yml` 설정 주입 + FIXED/EXPONENTIAL 백오프
-- 예외 변환 제거, `PaymentConfirmResultStatus` enum 반환값으로 분기
+- `RecoveryDecision` 값 객체로 복구 결정 로직 집중
+- `getStatusByOrderId` 선행 조회 패턴 도입
+- 격리 전 최종 확인(한도 소진 직전 getStatus 1회 재호출)
+- 재고 복구 가드(보상 TX 실행 전 이중 조건 검사)
 
 ---
 
@@ -28,16 +32,17 @@ Phase 5에서 동기 결제 처리 구조를 비동기 Outbox 아키텍처로 �
 
 ### 상태 정의
 
-| 상태                 | 의미                                  |
-|--------------------|-------------------------------------|
-| `READY`            | Checkout 완료, 승인 요청 대기               |
-| `IN_PROGRESS`      | Toss API 승인 진행 중 (paymentKey 기록 완료) |
-| `RETRYING`         | Toss API 일시 오류 — 백오프 대기 후 재시도 예정    |
-| `DONE`             | 승인 성공, 결제 완료                        |
-| `FAILED`           | 최종 실패 (재시도 한도 초과 또는 비재시도 오류)        |
-| `CANCELED`         | 전액 취소                               |
-| `PARTIAL_CANCELED` | 부분 취소                               |
-| `EXPIRED`          | 승인 기간 만료 (스케줄러 처리)                  |
+| 상태                 | 의미                            |
+|--------------------|-------------------------------|
+| `READY`            | Checkout 완료, 승인 요청 대기         |
+| `IN_PROGRESS`      | PG 승인 진행 중 (paymentKey 기록 완료) |
+| `RETRYING`         | 재시도 대기 중 — 백오프 대기 후 재시도 예정    |
+| `DONE`             | 승인 성공, 결제 완료                  |
+| `FAILED`           | 최종 실패 (재시도 한도 초과 또는 비재시도 오류)  |
+| `CANCELED`         | 전액 취소                         |
+| `PARTIAL_CANCELED` | 부분 취소                         |
+| `EXPIRED`          | 승인 기간 만료 (스케줄러 처리)            |
+| `QUARANTINED`      | 자동 복구 불가 — 관리자 개입 전까지 복구 이탈   |
 
 ### 상태 전환 다이어그램
 
@@ -48,24 +53,43 @@ stateDiagram-v2
     classDef retrying fill: #FEF5E7, color: #7E5109, stroke: #F39C12
     classDef done fill: #D5F5E3, color: #0E6251, stroke: #28B463
     classDef failed fill: #FADBD8, color: #7B241C, stroke: #E74C3C
+    classDef quarantined fill: #F3E5F5, color: #4A148C, stroke: #7B1FA2
     [*] --> READY: checkout 완료
-    READY --> IN_PROGRESS: 결제 승인 요청 및 키 기록
-    READY --> FAILED: 재고 부족으로 인한 실패
-    READY --> EXPIRED: 결제 만료 (스케줄러 처리)
-    IN_PROGRESS --> DONE: 결제 완료 처리
-    IN_PROGRESS --> RETRYING: 재시도 대기 (일시적 오류 발생)
-    IN_PROGRESS --> FAILED: 최종 실패 처리 (영구적 오류 또는 재고 부족)
-    RETRYING --> DONE: 재시도 성공 및 완료 처리
-    RETRYING --> RETRYING: 추가 재시도 대기
-    RETRYING --> FAILED: 최종 실패 처리 (재시도 한도 초과)
-    DONE --> CANCELED: 전액 취소 실행
-    DONE --> PARTIAL_CANCELED: 부분 취소 실행
+    READY --> IN_PROGRESS: PG 승인 요청 수신
+    READY --> EXPIRED: 만료 (30분)
+    READY --> RETRYING: 복구 사이클 재진입
+    IN_PROGRESS --> DONE: PG 승인 성공
+    IN_PROGRESS --> FAILED: non-retryable 오류
+    IN_PROGRESS --> RETRYING: retryable 오류
+    IN_PROGRESS --> QUARANTINED: 한도 소진 + 판단 불가
+    RETRYING --> DONE: 재시도 성공
+    RETRYING --> FAILED: non-retryable 또는 한도 소진 + 확정 실패
+    RETRYING --> RETRYING: 한도 내 재시도
+    RETRYING --> QUARANTINED: 한도 소진 + 판단 불가
+    DONE --> CANCELED: 전액 취소
+    DONE --> PARTIAL_CANCELED: 부분 취소
+    DONE --> [*]
+    FAILED --> [*]
+    EXPIRED --> [*]
+    CANCELED --> [*]
+    PARTIAL_CANCELED --> [*]
+    QUARANTINED --> [*]
     class READY ready
     class IN_PROGRESS inprogress
     class RETRYING retrying
     class DONE done
     class FAILED,EXPIRED,CANCELED,PARTIAL_CANCELED failed
+    class QUARANTINED quarantined
 ```
+
+### 상태 전환 가드
+
+| 메서드            | 허용 source                    |
+|----------------|------------------------------|
+| `done()`       | IN_PROGRESS, RETRYING, DONE  |
+| `fail()`       | READY, IN_PROGRESS, RETRYING |
+| `toRetrying()` | READY, IN_PROGRESS, RETRYING |
+| `quarantine()` | READY, IN_PROGRESS, RETRYING |
 
 ---
 
@@ -79,7 +103,7 @@ stateDiagram-v2
 |-------------|--------------------------------------------------------|
 | `PENDING`   | 처리 대기 중. 폴링 대상. `nextRetryAt`이 NULL이거나 현재 시각 이후인 것만 처리 |
 | `IN_FLIGHT` | 워커가 처리 시작. 중복 처리 방지용 락 역할. `inFlightAt` 기록             |
-| `DONE`      | Toss confirm 성공                                        |
+| `DONE`      | PG 승인 성공                                               |
 | `FAILED`    | 재시도 한도 초과 또는 비재시도 오류. 보상 트랜잭션 완료 상태                    |
 
 ### 상태 전환 다이어그램
@@ -91,10 +115,10 @@ stateDiagram-v2
     classDef done fill: #D5F5E3, color: #0E6251, stroke: #28B463
     classDef failed fill: #FADBD8, color: #7B241C, stroke: #E74C3C
     [*] --> PENDING: Outbox 레코드 생성 (승인 트랜잭션 내)
-    PENDING --> IN_FLIGHT: 워커 작업 점유 (재시도 대상 선점)
+    PENDING --> IN_FLIGHT: claimToInFlight 원자적 선점
     IN_FLIGHT --> DONE: 성공 완료 처리
     IN_FLIGHT --> PENDING: 재시도 횟수 증가 및 대기 상태 복원
-    IN_FLIGHT --> FAILED: 최종 실패 처리
+    IN_FLIGHT --> FAILED: 최종 실패 처리 또는 격리
     PENDING --> PENDING: 타임아웃된 작업 대기 상태로 복구 (5분 초과)
     class PENDING pending
     class IN_FLIGHT inflight
@@ -102,8 +126,21 @@ stateDiagram-v2
     class FAILED failed
 ```
 
-- IN_FLIGHT 타임아웃: `inFlightAt` 기준 N분(기본 5분) 초과 시 `PENDING`으로 복귀
-- 워커 비정상 종료 시 해당 레코드가 IN_FLIGHT에 영구 고착되는 것을 방지
+### 원자적 선점 — claimToInFlight
+
+복구 사이클 진입 시 같은 건을 여러 Worker가 동시에 처리하는 것을 막기 위해, 단일 UPDATE 쿼리로 선점을 수행한다.
+
+```sql
+UPDATE payment_outbox
+SET status       = 'IN_FLIGHT',
+    in_flight_at = :now
+WHERE order_id = :orderId
+  AND status = 'PENDING'
+  AND (next_retry_at IS NULL OR next_retry_at <= :now)
+```
+
+WHERE 절에 `status = 'PENDING'` 조건이 포함되어 있으므로, 두 Worker가 동시에 같은 건을 선점하려 해도 하나만 UPDATE에 성공한다. 실패한 Worker는 영향 행 수가 0이므로 즉시
+포기한다.
 
 ---
 
@@ -111,126 +148,146 @@ stateDiagram-v2
 
 `PaymentEvent`와 `PaymentOutbox`는 항상 같은 `@Transactional` 경계(`PaymentTransactionCoordinator`) 내에서 함께 전환된다.
 
-|            시점             |         PaymentOutbox 전환          |   PaymentEvent 전환   |
-|:-------------------------:|:---------------------------------:|:-------------------:|
-|      confirm() 단일 TX      |            PENDING 생성             | READY → IN_PROGRESS |
-|          Toss 성공          |         IN_FLIGHT → DONE          |       → DONE        |
-|   Retryable 오류 (한도 미초과)   | IN_FLIGHT → PENDING + nextRetryAt |     → RETRYING      |
-| Non-Retryable 오류 또는 한도 초과 |        IN_FLIGHT → FAILED         |  → FAILED (재고 복원)   |
+|             시점              |         PaymentOutbox 전환          |    PaymentEvent 전환     |
+|:---------------------------:|:---------------------------------:|:----------------------:|
+|       confirm() 단일 TX       |            PENDING 생성             |  READY → IN_PROGRESS   |
+|        PG 상태 조회 → 성공        |         IN_FLIGHT → DONE          |         → DONE         |
+|     PG 종결 실패 (취소/만료 등)      |        IN_FLIGHT → FAILED         | → FAILED (재고 복구 가드 적용) |
+|      PG 미기록 → 승인 요청 성공      |         IN_FLIGHT → DONE          |         → DONE         |
+| 재시도 가능 오류 또는 PG 진행 중 (한도 내) | IN_FLIGHT → PENDING + nextRetryAt |       → RETRYING       |
+|        한도 소진 + 판단 불가        |        IN_FLIGHT → FAILED         |     → QUARANTINED      |
+|  이미 로컬 종결 (REJECT_REENTRY)  |         IN_FLIGHT → DONE          |         변경 없음          |
 
 ---
 
-## 예외 상태 처리 전체 분류
+## RecoveryDecision — 복구 결정 값 객체
 
-### Toss API 오류 분류 기준
+PG 상태와 로컬 상태를 입력받아 6가지 결정 중 하나를 반환하는 순수 도메인 값 객체다. Spring 의존 없이 테스트 가능하며, 모든 복구 분기가 한 곳에 집중된다.
 
-`TossPaymentGatewayStrategy.isRetryable(errorCode)`가 오류 코드를 검사하여 `PaymentConfirmResultStatus`를 결정한다.
+| Decision         | 의미                      | 후속 처리                     |
+|------------------|-------------------------|---------------------------|
+| COMPLETE_SUCCESS | PG DONE                 | 로컬 DONE 전이                |
+| COMPLETE_FAILURE | PG 종결 실패 (취소/중단/만료 등)   | 보상 TX (재고 복원 + FAILED)    |
+| ATTEMPT_CONFIRM  | PG에 기록 없음               | PG 승인 요청 후 결과 재평가         |
+| RETRY_LATER      | PG 조회 오류 또는 진행 중 (한도 내) | RETRYING + nextRetryAt 설정 |
+| QUARANTINE       | 한도 소진 + 판단 불가           | QUARANTINED (자동 복구 이탈)    |
+| REJECT_REENTRY   | 로컬이 이미 종결 상태            | Outbox만 멱등 종결             |
 
-#### 재시도 가능(Retryable) 오류 코드
+### 정상 응답 경로 (from)
 
-|                     코드                      |      의미       |
-|:-------------------------------------------:|:-------------:|
-|              `PROVIDER_ERROR`               |   PG사 내부 오류   |
-| `FAILED_PAYMENT_INTERNAL_SYSTEM_PROCESSING` | Toss 내부 처리 실패 |
-|     `FAILED_INTERNAL_SYSTEM_PROCESSING`     | 내부 시스템 처리 실패  |
-|           `UNKNOWN_PAYMENT_ERROR`           | 알 수 없는 결제 오류  |
-|               `NETWORK_ERROR`               |    네트워크 오류    |
-|             `TIMEOUT*` (prefix)             |  각종 타임아웃 오류   |
-|            `PAY_PROCESS_ABORTED`            |  결제 프로세스 중단   |
+PG 상태 조회 결과를 기준으로 결정한다.
 
-위 코드를 제외한 모든 오류는 Non-Retryable 로 취급하여, 즉시 보상 트랜잭션 실행한다.
+- PG DONE → COMPLETE_SUCCESS
+- PG 종결 실패(CANCELED/ABORTED/EXPIRED/PARTIAL_CANCELED) → COMPLETE_FAILURE
+- PG 진행 중(IN_PROGRESS/WAITING_FOR_DEPOSIT) → 한도 내 RETRY_LATER, 소진 시 QUARANTINE
+- 로컬 이미 종결 → REJECT_REENTRY
 
-### 전체 예외 처리 흐름
+### 예외 경로 (fromException)
+
+PG 상태 조회 자체가 실패한 경우를 처리한다.
+
+- `PaymentTossNonRetryableException` (PG에 기록 없음) → ATTEMPT_CONFIRM (승인 요청 시도)
+- `PaymentTossRetryableException` (일시적 오류) → 한도 내 RETRY_LATER, 소진 시 QUARANTINE
+- `PaymentGatewayStatusUnmappedException` (매핑 불가) → 한도 내 RETRY_LATER, 소진 시 QUARANTINE
+
+---
+
+## 재고 복구 가드
+
+보상 트랜잭션은 재고를 복원하는 되돌릴 수 없는 작업이므로, 실행 전에 데이터가 정상 상태인지 이중 조건 가드로 확인한다.
+
+- 정상 흐름에서는 claimToInFlight의 원자 선점이 중복 진입을 원천 차단
+- 비정상 데이터(타임아웃 복구 후 상태 불일치 등)가 보상 TX까지 도달했을 때 재고를 함부로 건드리지 않기 위한 안전망
+
+```mermaid
+flowchart TD
+    classDef check fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
+    classDef skip fill: #F5F5F5, color: #616161, stroke: #9E9E9E
+    classDef exec fill: #FADBD8, color: #7B241C, stroke: #E74C3C
+    A["보상 TX 진입"] --> C{"1. Outbox가 IN_FLIGHT인가?"}:::check
+    C -- " NO " --> D["재고 복원 skip"]:::skip
+    C -- " YES " --> E{"2. PaymentEvent가 비종결인가?"}:::check
+    E -- " NO " --> D
+    E -- " YES " --> F["재고 복원 수행\n+ Outbox → FAILED\n+ PaymentEvent → FAILED"]:::exec
+```
+
+TX 시작 시점에 Outbox와 PaymentEvent를 DB에서 다시 조회하여, 두 조건 모두 충족할 때만 재고를 복원한다.
+
+---
+
+## 격리 전 최종 확인
+
+재시도 중 마지막 요청이 성공했을 수도 있으므로, 격리 직전에 `getStatusByOrderId`를 한 번 더 호출하여 PG 상태를 최종 확인한다.
+
+```mermaid
+flowchart TD
+    classDef success fill: #D5F5E3, color: #0E6251, stroke: #28B463
+    classDef failure fill: #FADBD8, color: #7B241C, stroke: #E74C3C
+    classDef quarantine fill: #F3E5F5, color: #4A148C, stroke: #7B1FA2
+    classDef action fill: #EBF5FB, color: #21618C, stroke: #3498DB
+    A["한도 소진 시점"] --> B["getStatus 1회 최종 재확인"]:::action
+    B -->|" DONE "| C["COMPLETE_SUCCESS(성공 승격)"]:::success
+    B -->|" PG 종결 실패 "| D["COMPLETE_FAILURE(재고 복원 + FAILED)"]:::failure
+    B -->|" 판단 불가 "| F["QUARANTINE(격리, 재고 복원 금지)"]:::quarantine
+```
+
+---
+
+## 복구 스케줄러 구성
+
+복구 처리를 담당하는 세 스케줄러의 역할은 다음과 같다.
+
+| 스케줄러                  | 트리거      | 역할                                                   |
+|-----------------------|----------|------------------------------------------------------|
+| OutboxImmediateWorker | 채널 수신 즉시 | PG 승인 요청 직후 Outbox에 발행된 건을 즉시 처리                     |
+| OutboxWorker          | 5초 주기 폴링 | IN_FLIGHT 타임아웃 복구 / PENDING 건 배치 조회 후 `process()` 위임 |
+| PaymentScheduler      | 5분 주기    | 30분 이상 READY 상태인 만료 건을 EXPIRED로 전이                   |
+
+OutboxWorker는 매 틱마다 두 단계를 순서대로 수행한다.
+
+1. IN_FLIGHT 상태가 일정 시간(기본 5분) 이상 지속된 건을 PENDING으로 복구
+2. PENDING 건을 배치 조회하고, 각 건에 대해 `claimToInFlight`로 PENDING → IN_FLIGHT 원자적 선점 후 복구 처리 시작
+
+---
+
+## 복구 사이클 전체 플로우
+
+`OutboxProcessingService.process()`의 구조를 플로우차트로 정리하면 다음과 같다.
 
 ```mermaid
 flowchart TD
     classDef success fill: #D5F5E3, color: #0E6251, stroke: #28B463
     classDef retryable fill: #FEF5E7, color: #7E5109, stroke: #F39C12
-    classDef nonretryable fill: #FADBD8, color: #7B241C, stroke: #E74C3C
+    classDef failure fill: #FADBD8, color: #7B241C, stroke: #E74C3C
+    classDef quarantine fill: #F3E5F5, color: #4A148C, stroke: #7B1FA2
     classDef action fill: #EBF5FB, color: #21618C, stroke: #3498DB
-    CONFIRM["Toss API 승인 요청"]
-    CONFIRM -->|" 성공 응답 수신 "| SUCCESS["성공 완료 상태"]
-    CONFIRM -->|" 오류 코드 수신 "| CLASSIFY{"재시도 가능 여부 확인"}
-    CONFIRM -->|" 네트워크 타임아웃 또는 연결 실패 "| RETRYABLE["재시도 가능 실패 상태"]
-    CLASSIFY -->|" 일시적 장애 "| RETRYABLE
-    CLASSIFY -->|" 영구적 실패 "| NON_RETRYABLE["영구 실패 상태"]
-    SUCCESS --> S1["결제 성공 완료 처리 (Outbox 및 Event 상태 DONE으로 변경)"]
-    NON_RETRYABLE --> NR1["결제 실패 보상 처리 (재고 복구 및 FAILED로 변경)"]
-    RETRYABLE --> RETRY_CHECK{"재시도 한도 초과 확인"}
-    RETRY_CHECK -->|" 한도 내 (재시도 진행) "| RETRY["결제 재시도 예약 (백오프 적용 및 RETRYING으로 변경)"]
-    RETRY_CHECK -->|" 한도 초과 "| NR1
-    RETRY -->|" 재시도 시점 도달 시 "| CONFIRM
-    class SUCCESS success
-    class RETRYABLE retryable
-    class NON_RETRYABLE nonretryable
-    class S1,NR1,RETRY action
+    classDef check fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
+    classDef skip fill: #F5F5F5, color: #616161, stroke: #9E9E9E
+    A["복구 틱"] --> CL["claimToInFlight\n원자 선점"]:::action
+    CL -->|" 선점 실패 "| SKIP["다른 Worker 처리 중 → 포기"]:::skip
+    CL -->|" 선점 성공 "| LC{"로컬 종결 검사\nisTerminal()"}:::check
+    LC -->|" 이미 종결 "| REENTRY["REJECT_REENTRY\nOutbox만 멱등 종결"]:::skip
+    LC -->|" 비종결 "| GS["PG 상태 선행 조회\ngetStatusByOrderId"]:::action
+    GS -->|" DONE "| SUCCESS["COMPLETE_SUCCESS"]:::success
+    GS -->|" PG 종결 실패 "| FAILURE["COMPLETE_FAILURE"]:::failure
+    GS -->|" PG 기록 없음 "| CONFIRM["ATTEMPT_CONFIRM"]:::action
+    GS -->|" 일시 오류 + 한도 미소진 "| RETRY["RETRY_LATER"]:::retryable
+    SUCCESS --> TX_DONE["PaymentEvent → DONE\nOutbox → DONE"]:::success
+    FAILURE --> GUARD{"재고 복구 가드"}:::check
+    CONFIRM --> CF["PG 승인 요청"]:::action
+    RETRY --> TX_RETRY["PaymentEvent → RETRYING\nnextRetryAt 설정\nOutbox → PENDING"]:::retryable
+    CF -->|" 승인 성공 "| TX_DONE
+    CF -->|" retryable + 한도 미소진 "| TX_RETRY
+    CF -->|" non-retryable "| GUARD
+    CF -->|" retryable + 한도 소진 "| FINAL
+    TX_RETRY -->|" 한도 소진 "| FINAL
+    FINAL["격리 전 최종 확인\ngetStatus 1회 재호출"]:::action
+    FINAL -->|" DONE "| TX_DONE
+    FINAL -->|" PG 종결 실패 "| GUARD
+    FINAL -->|" 판단 불가 "| QU["QUARANTINE"]:::quarantine
+    GUARD -->|" 조건 충족 "| TX_COMP["재고 복원 + FAILED"]:::failure
+    GUARD -->|" 조건 미충족 "| TX_SKIP["재고 복원 skip"]:::skip
 ```
-
-### 상태별 전체 예외 시나리오
-
-| 발생 위치              | 원인                            | PaymentEvent 전환 | PaymentOutbox 전환    | 재고 현황     | 복구 및 정합성 보장                      |
-|:-------------------|:------------------------------|:----------------|:--------------------|:----------|:---------------------------------|
-| **Toss API 호출**    | Non-Retryable 오류              | → FAILED        | IN_FLIGHT → FAILED  | 점유(차감) 상태 | 보상 TX 즉시 실행하여 재고 복원              |
-| **Toss API 호출**    | Retryable 오류 (한도 미초과)         | → RETRYING      | IN_FLIGHT → PENDING | 점유(차감) 유지 | 백오프 대기 후 재시도 루프 진입               |
-| **Toss API 호출**    | Retryable 오류 (한도 초과)          | → FAILED        | IN_FLIGHT → FAILED  | 점유(차감) 상태 | 보상 TX 즉시 실행하여 재고 복원              |
-| **IN_FLIGHT 타임아웃** | **서버 비정상 종료**<br>(성공/보상 처리 중) | 변경 없음           | IN_FLIGHT → PENDING | 점유(차감) 유지 | 타임아웃 복구 후 **재처리 루프에서 보상 TX 재시행** |
-| **만료 스케줄러**        | READY 상태 30분 초과               | READY → EXPIRED | (없음)                | 점유 전 상태   | 상태만 EXPIRED로 전환                  |
-
----
-
-## 비정상 종료 시 복구 메커니즘 (결과적 정합성)
-
-Toss API(PG) 호출 직후 혹은 성공/실패 처리 도중 서버 장애가 발생하여 트랜잭션이 커밋되지 않은 경우, 시스템은 **PG의 실제 상태를 우리 DB에 강제로 동기화**하여 최종 정합성을 보장한다.
-
-### 1. 복구 메커니즘 개요 (통합 루프)
-
-서버가 비정상 종료되면 우리 DB에는 PG 응답 결과가 기록되지 않고, Outbox 레코드는 `IN_FLIGHT` 상태로 고착된다.
-
-1. **상태 고착**: DB 상에서 Outbox는 여전히 `IN_FLIGHT` 상태이며, 처리 결과(성공/실패)는 유실
-2. **타임아웃 감지**: 서버 재기동 후 `OutboxWorker`가 5분이 경과한 `IN_FLIGHT` 레코드를 찾아 `PENDING`으로 강제 복원
-3. **PG 재호출**: 워커는 이 레코드를 처음부터 다시 처리하며 Toss API(`confirm`) 호출
-4. **상태 동기화**: Toss는 이미 해당 주문을 처리(성공 혹은 실패)한 상태이므로, 재호출 결과에 따라 우리 DB의 상태 PG와 일치
-
-### 2. 시나리오별 결과적 정합성 경로
-
-| 시나리오              | PG(Toss) 상태     | 우리 DB 상태 (장애 직후)    | 복구 루프의 동작                                | 최종 결과                     |
-|:------------------|:----------------|:--------------------|:-----------------------------------------|:--------------------------|
-| **결제 완료 처리 중 장애** | **DONE** (성공)   | `IN_PROGRESS` (미완료) | Toss 재호출 → "이미 성공" 응답 수신 → 성공 처리 재실행     | **DONE** 완료               |
-| **재고 복구 처리 중 장애** | **FAILED** (실패) | `IN_PROGRESS` (미완료) | Toss 재호출 → "실패" 응답 수신 → 보상 TX(재고 복구) 재실행 | **FAILED** 및 **재고 복구 완료** |
-
-#### 경로 A: 결제 성공 루트 (Eventual Success)
-
-- **현상**: PG 결제는 이미 승인되었으나, 우리 DB만 결제 완료(`DONE`) 처리가 안 된 상태
-- **복구**: 다시 물어보면 PG가 "성공했다"고 알려주므로, 우리 서버도 다시 성공 처리 로직을 타서 결제 완료 상태로 이동
-
-#### 경로 B: 결제 실패 루트 (Eventual Compensation)
-
-- **현상**: PG 결제는 이미 거절되었으나, 우리 DB가 재고 복구 및 실패(`FAILED`) 처리를 하던 중 멈춘 상태
-- **복구**: 다시 물어보면 PG가 "실패했다"고 알려주므로, 우리 서버도 다시 보상 트랜잭션 로직을 타서 **누락되었던 재고 복구**를 수행 후 최종 실패 처리
-
-### 3. 결과적 정합성 복구 흐름도
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant PG as Toss Payments
-    participant DB as Our Database
-    participant W as OutboxWorker
-    Note over PG, DB: [장애 발생 시나리오]
-    W ->> PG: 결제 승인 확인 요청 (성공 혹은 실패 응답 수신)
-    W ->> DB: 로직 처리 중 서버 장애 (TX 롤백)
-    Note right of DB: Outbox: IN_FLIGHT 상태 고착<br/>결과 기록 유실
-    Note over PG, DB: [복구 메커니즘 가동]
-    W ->> DB: 타임아웃 레코드 감지 (5분 경과)
-    DB -->> W: IN_FLIGHT → PENDING 상태 복구
-    Note over PG, DB: [재처리 및 상태 동기화]
-    W ->> PG: confirm() 재호출 (동일 주문)
-    PG -->> W: 기존 처리 결과 반환 (DONE or FAILED)
-    W ->> DB: PG 결과에 따른 최종 처리 커밋
-    Note right of DB: Payment & Outbox 상태 일치 완료
-```
-
-처리 도중 어느 시점에 서버가 다운되더라도, `IN_FLIGHT` 타임아웃 → `PENDING` 복구 → 재처리 루프가 **PG 상태를 우리 DB에 강제로 투영**하여 정합성을 완성한다.
 
 ---
 
@@ -282,11 +339,15 @@ WHERE order_id = :orderId
 
 ## 설계 결정 요약
 
-| 결정                                            | 이유                                                  |
-|-----------------------------------------------|-----------------------------------------------------|
-| `RETRYING` 상태 추가                              | 비동기 구조에서 재시도 대기 중 상태를 운영 모니터링에서 구분 필요               |
-| `RetryPolicy` 도메인 레코드 분리                      | 정책 변경 시 코드 수정 없이 설정으로 제어; 테스트에서 정책 교체 용이            |
-| 예외 변환 제거 (`PaymentConfirmResultStatus` 직접 반환) | 도메인 결과값이 분류 기준 — 예외로 우회하면 흐름 불명확, 테스트 시 모킹 복잡       |
-| `nextRetryAt` DB 기록                           | 서버 재시작 후에도 백오프 간격 유지; 폴링 쿼리로 조기 처리 방지               |
-| 재시도는 OutboxWorker 전용                          | ImmediateWorker 채널에 재push하면 `nextRetryAt` 우회 위험     |
-| claimToInFlight에도 `nextRetryAt` 조건 추가         | race condition에서 findPendingBatch 필터만으로는 불완전, 이중 방어 |
+| 결정                                    | 이유                                                  |
+|---------------------------------------|-----------------------------------------------------|
+| `UNKNOWN` → `RETRYING` 상태 변경          | "알 수 없는 상태"가 아닌 "재시도 대기 중"이라는 의미를 명확히 부여            |
+| `QUARANTINED` 상태 추가                   | 한도 소진 후 판단 불가 시 자동 복구에서 영구 이탈, 관리자 개입 유도            |
+| `RecoveryDecision` 값 객체               | 모든 복구 분기를 한 곳에 집중, Spring 의존 없이 순수 테스트 가능           |
+| `getStatusByOrderId` 선행 조회            | 무조건 승인 재요청 대신 PG 상태를 먼저 확인하여 불필요한 중복 요청 제거          |
+| 격리 전 최종 확인                            | 한도 소진 직전 성공 가능성을 마지막으로 확인, 성공 건의 오격리 방지             |
+| 재고 복구 가드 (이중 조건 검사)                   | 동시성 경합에서 재고 이중 복원 차단, 타임아웃 복구 후 상태 불일치 안전망          |
+| `RetryPolicy` 도메인 레코드 분리              | 정책 변경 시 코드 수정 없이 설정으로 제어; 테스트에서 정책 교체 용이            |
+| `nextRetryAt` DB 기록                   | 서버 재시작 후에도 백오프 간격 유지; 폴링 쿼리로 조기 처리 방지               |
+| 재시도는 OutboxWorker 전용                  | ImmediateWorker 채널에 재push하면 `nextRetryAt` 우회 위험     |
+| claimToInFlight에도 `nextRetryAt` 조건 추가 | race condition에서 findPendingBatch 필터만으로는 불완전, 이중 방어 |
