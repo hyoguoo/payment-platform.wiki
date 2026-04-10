@@ -68,4 +68,4 @@ Logback의 `AsyncAppender`를 사용하여 로그 기록을 별도 스레드로 
 
 ELK 스택(Elasticsearch + Logstash + Kibana)과 연동하여 구조화된 로그를 인덱싱·시각화한다.
 
-<img width="80%" alt="Kibana 로그 대시보드" src="https://github.com/user-attachments/assets/92aee152-fa7a-4570-b1d7-ad3191e9a121">
+![Kibana 로그 대시보드](https://github.com/user-attachments/assets/92aee152-fa7a-4570-b1d7-ad3191e9a121)

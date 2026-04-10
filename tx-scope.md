@@ -61,7 +61,7 @@ TX1 (재고 감소) → Toss API 실패 → 보상 TX (재고 복구)
 
 ## 결과
 
-<img width="80%" alt="트랜잭션 분리 전후 비교" src="https://github.com/user-attachments/assets/ff19dac9-a717-4b5d-96e9-de60d199e10a">
+![트랜잭션 분리 전후 비교](https://github.com/user-attachments/assets/ff19dac9-a717-4b5d-96e9-de60d199e10a)
 
 ---
 

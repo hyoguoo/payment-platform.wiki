@@ -139,8 +139,8 @@ WHERE order_id = :orderId
   AND (next_retry_at IS NULL OR next_retry_at <= :now)
 ```
 
-WHERE 절에 `status = 'PENDING'` 조건이 포함되어 있으므로, 두 Worker가 동시에 같은 건을 선점하려 해도 하나만 UPDATE에 성공한다. 실패한 Worker는 영향 행 수가 0이므로 즉시
-포기한다.
+WHERE 절에 `status = 'PENDING'` 조건이 포함되어 있으므로, 두 Worker가 동시에 같은 건을 선점하려 해도 하나만 UPDATE에 성공한다.
+실패한 Worker는 영향 행 수가 0이므로 즉시 포기한다.
 
 ---
 

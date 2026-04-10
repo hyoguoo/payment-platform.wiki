@@ -54,7 +54,7 @@ Mock은 각 호출을 독립적으로 스텁해야 해서 시나리오 맥락이
 
 ## 결과
 
-<img width="80%" alt="시나리오 테스트 결과" src="https://github.com/user-attachments/assets/3bb72ac9-b8ae-4629-b799-6546a7ee9640">
+![시나리오 테스트 결과](https://github.com/user-attachments/assets/3bb72ac9-b8ae-4629-b799-6546a7ee9640)
 
 ---
 

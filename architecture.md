@@ -4,7 +4,7 @@
 
 ---
 
-<img width="100%" alt="architecture" src="https://github.com/user-attachments/assets/26cb69e5-6c89-479e-8181-4dd6a13c5eb5">
+![architecture](https://github.com/user-attachments/assets/26cb69e5-6c89-479e-8181-4dd6a13c5eb5)
 
 ---
 

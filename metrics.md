@@ -58,7 +58,7 @@ HTTP 성공률(2xx 비율) 만으로는 비동기 플로우에서 실제 결제 
 - `GET /admin/payments/events` — 결제 이벤트 목록 (상태 필터, 페이징)
 - 이벤트 상세 → 주문 정보 + 상태 전환 이력 조회
 
-<img width="80%" alt="어드민 페이지 및 Grafana 대시보드" src="https://github.com/user-attachments/assets/0bf123ea-0b32-4a89-8368-34734e40c8b6">
+![어드민 페이지 및 Grafana 대시보드](https://github.com/user-attachments/assets/0bf123ea-0b32-4a89-8368-34734e40c8b6)
 
 ---
 
