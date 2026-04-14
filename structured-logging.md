@@ -117,7 +117,7 @@ flowchart TD
 | 복구 사이클 | `PAYMENT_RECOVERY_START`, `PAYMENT_RECOVERY_SUCCESS_COMPLETION`      |
 | 만료     | `PAYMENT_EXPIRATION_START`, `PAYMENT_EXPIRED`                        |
 | 인프라    | `KAFKA_PUBLISH_FAIL`, `APP_STARTUP`                                  |
-| 재고     | `STOCK_DECREASE_SUCESS`, `STOCK_INCREASE_REQUEST`                    |
+| 재고     | `STOCK_DECREASE_SUCCESS`, `STOCK_INCREASE_REQUEST`                   |
 | 예외     | `EXCEPTION`                                                          |
 
 ---

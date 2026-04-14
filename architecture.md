@@ -23,8 +23,7 @@ com.hyoguoo.paymentplatform
 ├── payment           # 결제 도메인 (핵심 — 승인, 복구, 상태 관리)
 ├── paymentgateway    # PG 연동 도메인 (API 호출, 응답 매핑)
 ├── product           # 상품 도메인 (상품 조회, 재고 관리)
-├── user              # 사용자 도메인 (사용자 조회)
-└── coupon            # 쿠폰 도메인 (쿠폰 적용/검증)
+└── user              # 사용자 도메인 (사용자 조회)
 ```
 
 ### 도메인별 역할과 경계
@@ -35,7 +34,6 @@ com.hyoguoo.paymentplatform
 | `paymentgateway` | PG사 API 호출을 추상화 — 승인, 취소, 상태 조회                                 | PG사 HTTP API                                         |
 | `product`        | 상품 정보 제공, 재고 차감/복원                                              | DB                                                   |
 | `user`           | 사용자 정보 제공 (결제자 검증)                                              | DB                                                   |
-| `coupon`         | 쿠폰 적용 및 검증                                                      | DB                                                   |
 | `core`           | 횡단 관심사 — `PaymentConfirmChannel`, LogFmt 로깅, Micrometer 메트릭, 설정 | 없음 (유틸리티)                                            |
 
 ---

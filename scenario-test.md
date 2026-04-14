@@ -30,7 +30,7 @@ flowchart LR
     classDef fake fill: #D5F5E3, color: #0E6251, stroke: #28B463
     classDef domain fill: #F5F5F5, color: #212121, stroke: #9E9E9E
 
-    subgraph 도메인·애플리케이션
+    subgraph 도메인애플리케이션
         UC["PaymentCommandUseCase"]:::domain
         PORT_GW["PaymentGatewayPort"]:::port
         PORT_REPO["PaymentEventRepository"]:::port
@@ -126,8 +126,8 @@ flowchart LR
 
 | 메서드                                       | 동작                                                       |
 |-------------------------------------------|----------------------------------------------------------|
-| `findPaymentInfoByOrderId(orderId)`       | 항상 DONE 상태의 `TossPaymentInfo` 반환                         |
-| `findPaymentInfoByPaymentKey(paymentKey)` | 항상 DONE 상태의 `TossPaymentInfo` 반환                         |
+| `findPaymentInfoByOrderId(orderId)`       | 항상 DONE 상태의 `TossPaymentInfo` 반환 (정상 경로를 고정하여 다른 분기 테스트에 집중) |
+| `findPaymentInfoByPaymentKey(paymentKey)` | 항상 DONE 상태의 `TossPaymentInfo` 반환 (정상 경로를 고정하여 다른 분기 테스트에 집중) |
 | `confirmPayment(command, key)`            | `shouldFail`이면 `PaymentGatewayApiException`, 아니면 DONE 반환 |
 | `cancelPayment(command, key)`             | 항상 CANCELED 상태의 `TossPaymentInfo` 반환                     |
 
@@ -266,7 +266,7 @@ Mock은 각 호출을 독립적으로 스텁해야 해서 시나리오 맥락이
 
 | 결정                                     | 이유                                                                                                                                 |
 |----------------------------------------|------------------------------------------------------------------------------------------------------------------------------------|
-| `FakeTossHttpOperator`를 `src/main`에 배치 | 벤치마크 프로파일(k6)에서도 동일 Fake를 재사용해야 하므로, `src/test` 전용으로 두면 벤치마크 시 접근 불가                                                               |
+| `FakeTossHttpOperator`를 `src/main`에 배치 | 벤치마크 프로파일(k6)에서도 동일 Fake를 재사용해야 하므로, `src/test` 전용으로 두면 벤치마크 시 접근 불가. `@Profile` 조건부 Bean 등록으로 프로덕션 프로파일에서는 활성화되지 않도록 격리 |
 | 나머지 Fake를 `src/test`에 배치               | 벤치마크에서 사용하지 않는 Fake는 프로덕션 classpath에 포함될 필요 없음                                                                                     |
 | `ReflectionTestUtils` 경유 제어            | `FakeTossHttpOperator`가 `src/main`에 있어 테스트 전용 메서드를 public으로 노출하면 프로덕션 코드에서 오용 가능. `@SuppressWarnings("unused")` + Reflection으로 캡슐화 |
 

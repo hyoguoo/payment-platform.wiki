@@ -100,9 +100,9 @@ flowchart TD
     START["COMPLETE_FAILURE 결정\n(OutboxProcessingService)"] --> TX["@Transactional 시작"]:::action
     TX --> R1["freshOutbox = findByOrderId(orderId)\nDB에서 Outbox 재조회"]:::action
     R1 --> R2["freshEvent = getPaymentEventByOrderId(orderId)\nDB에서 PaymentEvent 재조회"]:::action
-    R2 --> G1{"D12 가드 조건 1\nOutbox == IN_FLIGHT?"}:::check
+    R2 --> G1{"nOutbox == IN_FLIGHT?"}:::check
     G1 -- " NO " --> SKIP["재고 복원 skip\n(warn 로그)"]:::skip
-    G1 -- " YES " --> G2{"D12 가드 조건 2\nPaymentEvent 비종결?"}:::check
+    G1 -- " YES " --> G2{"PaymentEvent 비종결?"}:::check
     G2 -- " NO " --> SKIP
     G2 -- " YES " --> RESTORE["increaseStockForOrders()\n재고 복원 수행"]:::exec
     RESTORE --> OUTBOX["freshOutbox.toFailed()\nOutbox → FAILED"]:::exec
@@ -122,7 +122,7 @@ flowchart TD
 PaymentTransactionCoordinator.executePaymentFailureCompensationWithOutbox()
 ├─ paymentOutboxUseCase.findByOrderId(orderId)       ← TX 내 Outbox 재조회
 ├─ paymentLoadUseCase.getPaymentEventByOrderId()     ← TX 내 Event 재조회
-├─ D12 가드: outboxInFlight && eventNonTerminal
+├─ 재고 복구 가드: outboxInFlight && eventNonTerminal
 │   ├─ 충족 → orderedProductUseCase.increaseStockForOrders()
 │   └─ 미충족 → skip (warn 로그)
 ├─ outboxInFlight → freshOutbox.toFailed() + save()
@@ -131,7 +131,7 @@ PaymentTransactionCoordinator.executePaymentFailureCompensationWithOutbox()
 
 ---
 
-## 재고 복구 가드 — D12 이중 조건
+## 재고 복구 가드 — 이중 조건
 
 보상 트랜잭션은 재고를 복원하는 되돌릴 수 없는 작업이므로, 실행 전에 이중 조건 가드로 데이터 정상 상태를 확인한다.
 상세 설계와 상태 전환 규칙은 [결제 상태 관리](state-management)의 "재고 복구 가드" 섹션을 참고한다.
@@ -144,7 +144,7 @@ PaymentTransactionCoordinator.executePaymentFailureCompensationWithOutbox()
 가드가 필요한 이유:
 
 - **정상 흐름**: `claimToInFlight`의 원자적 선점(`UPDATE ... WHERE status='PENDING'`)이 중복 진입을 원천 차단
-- **비정상 데이터**: IN_FLIGHT 타임아웃 복구(`OutboxWorker`가 5분 초과 건을 PENDING으로 복구) 후, 원래 Worker가 뒤늦게 보상 TX에 도달했을 때 다른 Worker가 이미
+- **비정상 데이터**: IN_FLIGHT 타임아웃 복구(`OutboxWorker`가 설정된 타임아웃 초과 건을 PENDING으로 복구) 후, 원래 Worker가 뒤늦게 보상 TX에 도달했을 때 다른 Worker가 이미
   처리를 완료한 상태일 수 있음
 - **서버 크래시 후 재시작**: 복구 사이클이 재진입하면서 이전 사이클의 부분 완료 상태와 충돌할 수 있음
 
@@ -158,8 +158,8 @@ PaymentTransactionCoordinator.executePaymentFailureCompensationWithOutbox()
 Worker A: COMPLETE_FAILURE 결정 → executePaymentFailureCompensationWithOutbox() → DB 데드락 → TX 롤백
 ```
 
-Outbox는 여전히 `IN_FLIGHT` 상태로 남아 있다. `OutboxWorker`가 5분 후 `IN_FLIGHT` 타임아웃을 감지하여 `PENDING`으로 복구하고, 다음 복구 사이클에서 `process()`
-가 재호출된다. PG 상태 재조회 후 동일한 `COMPLETE_FAILURE` 결정이 내려지며 보상 TX가 재실행된다.
+Outbox는 여전히 `IN_FLIGHT` 상태로 남아 있다. `OutboxWorker`가 설정된 타임아웃 경과 후 `IN_FLIGHT` 타임아웃을 감지하여 `PENDING`으로 복구하고,
+다음 복구 사이클에서 `process()`가 재호출된다. PG 상태 재조회 후 동일한 `COMPLETE_FAILURE` 결정이 내려지며 보상 TX가 재실행된다.
 
 ### 시나리오 2: 서버 크래시 (보상 TX 도중)
 
@@ -184,12 +184,12 @@ Worker: ATTEMPT_CONFIRM → PG confirm 호출 → 타임아웃 (PaymentTossRetry
 
 ```
 Worker A: claimToInFlight 성공 → PG 조회 중 (느림)
-OutboxWorker: 5분 경과 → IN_FLIGHT 타임아웃 → PENDING 복구
+OutboxWorker: 타임아웃 경과 → IN_FLIGHT 타임아웃 → PENDING 복구
 Worker B: claimToInFlight 성공 → COMPLETE_FAILURE → 보상 TX 실행 완료
 Worker A: (뒤늦게) COMPLETE_FAILURE → 보상 TX 진입
 ```
 
-Worker A가 보상 TX에 진입해도, D12 가드가 `freshOutbox`와 `freshEvent`를 DB에서 재조회한다. Worker B가 이미 Outbox를 `FAILED`, PaymentEvent를
+Worker A가 보상 TX에 진입해도, 재고 복구 가드가 `freshOutbox`와 `freshEvent`를 DB에서 재조회한다. Worker B가 이미 Outbox를 `FAILED`, PaymentEvent를
 `FAILED`로 전환했으므로:
 
 - 가드 조건 1(`Outbox == IN_FLIGHT`) 또는 가드 조건 2(`PaymentEvent 비종결`) 중 하나가 거짓
@@ -203,13 +203,13 @@ sequenceDiagram
     participant OW as OutboxWorker
     WA ->> DB: claimToInFlight (성공)
     Note over WA: PG 조회 중 (지연)
-    OW ->> DB: IN_FLIGHT 타임아웃 감지 (5분 초과)
+    OW ->> DB: IN_FLIGHT 타임아웃 감지
     OW ->> DB: Outbox → PENDING 복구
     WB ->> DB: claimToInFlight (성공)
     WB ->> DB: 보상 TX 실행 (재고 복원 + FAILED)
     Note over DB: Outbox=FAILED, Event=FAILED
     WA ->> DB: 보상 TX 진입 — freshOutbox 재조회
-    Note over WA: D12 가드: Outbox != IN_FLIGHT → 재고 복원 skip
+    Note over WA: 재고 복구 가드: Outbox != IN_FLIGHT → 재고 복원 skip
 ```
 
 ---
@@ -222,7 +222,7 @@ sequenceDiagram
 | FCG 결과           | 후속 처리                                           | 보상 TX 실행 여부    |
 |------------------|-------------------------------------------------|----------------|
 | COMPLETE_SUCCESS | `executePaymentSuccessCompletionWithOutbox()`   | 실행 안 함         |
-| COMPLETE_FAILURE | `executePaymentFailureCompensationWithOutbox()` | 실행 (D12 가드 적용) |
+| COMPLETE_FAILURE | `executePaymentFailureCompensationWithOutbox()` | 실행 (재고 복구 가드 적용) |
 | 그 외 (판단 불가)      | `executePaymentQuarantineWithOutbox()`          | 실행 안 함 (재고 보존) |
 
 FCG에서 판단 불가 시 재고를 복원하지 않고 `QUARANTINED`로 격리하는 이유: PG에서 실제로 승인이 완료되었을 수 있으며, 이 상태에서 재고를 복원하면 "결제 성공 + 재고 복원"이라는 더 심각한
@@ -237,9 +237,9 @@ FCG 발동 조건과 복구 사이클 전체 플로우는 [결제 상태 관리]
 완전한 원자성을 보장할 수 없는 분산 환경에서 최종 일관성을 달성하는 구조적 원리:
 
 1. **작업 상태를 DB에 기록**: TX1에서 `PaymentOutbox` PENDING 레코드가 함께 생성되므로, 서버가 다운되어도 재시작 후 미완료 작업을 재조회할 수 있다
-2. **멱등한 복구 사이클**: `claimToInFlight`의 원자적 선점과 D12 가드의 이중 조건 검사로, 동일 건을 여러 번 처리해도 재고가 한 번만 복원된다
+2. **멱등한 복구 사이클**: `claimToInFlight`의 원자적 선점과 재고 복구 가드의 이중 조건 검사로, 동일 건을 여러 번 처리해도 재고가 한 번만 복원된다
 3. **PG 상태 선행 조회**: `RecoveryDecision.from()`이 PG 상태를 먼저 확인하여 실제로 실패가 확정된 경우에만 보상 TX를 실행한다. 불필요한 취소를 방지한다
-4. **타임아웃 자동 복구**: `OutboxWorker`가 IN_FLIGHT 상태 5분 초과 건을 PENDING으로 복구하여, Worker 비정상 종료 시에도 복구 사이클이 재개된다
+4. **타임아웃 자동 복구**: `OutboxWorker`가 IN_FLIGHT 상태가 설정된 타임아웃을 초과한 건을 PENDING으로 복구하여, Worker 비정상 종료 시에도 복구 사이클이 재개된다
 5. **FCG 안전망**: 한도 소진 시에도 PG 상태를 1회 더 확인하여 성공 건의 오실패 처리를 방지한다
 
 ---
@@ -248,11 +248,11 @@ FCG 발동 조건과 복구 사이클 전체 플로우는 [결제 상태 관리]
 
 | 결정                                  | 이유                                                                               |
 |-------------------------------------|----------------------------------------------------------------------------------|
-| D12 가드 — TX 내 Outbox/Event 재조회      | `process()` 진입 시 로드한 stale 객체가 아닌 최신 DB 상태로 판정하여, 동시성 경합에서 재고 이중 복원을 차단          |
+| 재고 복구 가드 — TX 내 Outbox/Event 재조회    | `process()` 진입 시 로드한 stale 객체가 아닌 최신 DB 상태로 판정하여, 동시성 경합에서 재고 이중 복원을 차단          |
 | 가드 미충족 시 재고 skip + Outbox/Event는 종결 | 재고만 보호하되 상태 전이는 멱등하게 수행하여 레코드가 미결로 남지 않도록 함                                      |
 | FCG 판단 불가 시 재고 복원 금지                | PG 승인 성공 가능성이 남아 있을 때 재고를 복원하면 "결제 성공 + 재고 복원" 불일치가 발생하므로, 관리자 개입까지 현 상태를 보존     |
 | 보상 TX를 별도 TX 메서드로 분리                | `PaymentTransactionCoordinator`에 TX 경계를 집중하여 경계 파악이 용이하고, 개별 use-case의 TX 중첩을 방지 |
-| IN_FLIGHT 타임아웃 5분 기준 복구             | Worker 비정상 종료 시에도 복구 사이클이 자동 재개되며, 정상 처리 중인 건을 너무 빠르게 빼앗지 않는 균형점                 |
+| IN_FLIGHT 타임아웃 기반 복구                 | Worker 비정상 종료 시에도 복구 사이클이 자동 재개되며, 정상 처리 중인 건을 너무 빠르게 빼앗지 않도록 `application.yml`에서 조정 가능 |
 | `RecoveryDecision` 값 객체로 결정 집중      | 보상 TX 실행 여부를 포함한 모든 복구 분기가 한 곳에 집중되어 Spring 의존 없이 순수 테스트 가능                      |
 | `markPaymentAsFail`은 종결 시 no-op     | 이미 DONE/FAILED/QUARANTINED인 건에 대해 `fail()`이 호출되어도 상태가 변경되지 않아 멱등성 확보             |
 
@@ -262,7 +262,7 @@ FCG 발동 조건과 복구 사이클 전체 플로우는 [결제 상태 관리]
 
 - [트랜잭션 범위 최소화](tx-scope) — TX 분리로 보상 TX가 필요해진 배경
 - [재시도 복구 로직](retry-recovery) — RetryPolicy, 백오프 전략, 복구 스케줄러 구성
-- [결제 상태 관리](state-management) — PaymentEvent/PaymentOutbox 상태 머신, D12 가드 상세, FCG, 복구 사이클 전체 플로우
+- [결제 상태 관리](state-management) — PaymentEvent/PaymentOutbox 상태 머신, 재고 복구 가드 상세, FCG, 복구 사이클 전체 플로우
 
 ---
 

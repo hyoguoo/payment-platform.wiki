@@ -91,7 +91,7 @@ public BigDecimal getTotalAmount() {
 
 ## 검증 포인트 상세
 
-`OutboxAsyncConfirmService.confirm()` 진입 직후, `PaymentEvent.validateConfirmRequest()` 메서드가 4가지 검증을 순차적으로 수행한다.
+`OutboxAsyncConfirmService.confirm()` 진입 직후, `PaymentEvent.validateConfirmRequest()` 메서드가 3가지 검증을 순차적으로 수행한다.
 하나라도 실패하면`PaymentValidException`을 던지며 승인 요청 없이 즉시 거부한다.
 
 ```mermaid
@@ -107,9 +107,7 @@ flowchart TD
     D -- " 불일치 " --> R2["INVALID_TOTAL_AMOUNT\n거부"]:::fail
     D -- " 일치 " --> E{"3. orderId == orderId?"}:::check
     E -- " 불일치 " --> R3["INVALID_ORDER_ID\n거부"]:::fail
-    E -- " 일치 " --> F{"4. paymentKey 정합성?"}:::check
-    F -- " 기존 키와 불일치 " --> R4["INVALID_PAYMENT_KEY\n거부"]:::fail
-    F -- " 일치 또는 최초 " --> G["검증 통과\n→ 재고 감소 + PG 승인"]:::pass
+    E -- " 일치 " --> G["검증 통과\n→ 재고 감소 + PG 승인"]:::pass
 ```
 
 ### 검증 항목 상세
@@ -119,9 +117,6 @@ flowchart TD
 | 1 | 구매자 ID | `PaymentEvent.buyerId` vs `command.userId`          | `INVALID_USER_ID` (E03004)      | 타인 주문 가로채기      |
 | 2 | 총 금액   | `PaymentEvent.getTotalAmount()` vs `command.amount` | `INVALID_TOTAL_AMOUNT` (E03002) | 금액 위변조          |
 | 3 | 주문 번호  | `PaymentEvent.orderId` vs `command.orderId`         | `INVALID_ORDER_ID` (E03003)     | 주문 번호 교체        |
-| 4 | 결제 키   | `PaymentEvent.paymentKey` vs `command.paymentKey`   | `INVALID_PAYMENT_KEY` (E03005)  | 결제 키 교체 (재승인 시) |
-
-4번 결제 키 검증은 조건부로 동작한다. `paymentKey`가 `null`인 경우(최초 승인 요청)에는 검증을 건너뛰고, 이미 값이 기록된 경우(재시도 등)에만 일치 여부를 확인한다.
 
 ---
 
@@ -132,7 +127,6 @@ flowchart TD
 | 금액 위변조     | PG 리다이렉트 후 `amount` 파라미터를 낮은 값으로 변조         | `getTotalAmount() == amount` 비교             | `PaymentEvent.validateConfirmRequest()` |
 | 타인 주문 가로채기 | 다른 사용자의 `orderId`로 승인 요청 전송                 | `buyerId == userId` 비교                      | `PaymentEvent.validateConfirmRequest()` |
 | 주문 번호 교체   | 유효한 `paymentKey`에 다른 `orderId`를 매칭          | `orderId` 일치 검증                             | `PaymentEvent.validateConfirmRequest()` |
-| 결제 키 교체    | 이미 IN_PROGRESS인 결제에 다른 `paymentKey`로 재승인 시도 | `paymentKey` null 조건부 비교                    | `PaymentEvent.validateConfirmRequest()` |
 | 가격 직접 주입   | Checkout 요청에 임의 금액 포함                       | `CheckoutCommand`에 금액 필드 없음, 서버가 DB 가격으로 계산 | `PaymentOrder.create()`                 |
 | 상품 가격 조작   | 클라이언트가 가격을 직접 전달하여 할인 위장                    | `ProductInfo.price`는 DB 조회 결과, 클라이언트 입력 불가  | `OrderedProductUseCase`                 |
 | 수량 0 또는 음수 | 수량을 0이나 음수로 전달하여 환불 유도                      | Presentation 계층 요청 검증                       | Controller Validation                   |
@@ -158,15 +152,6 @@ flowchart TD
 - `command.getUserId()` = 999
 - `!this.buyerId.equals(userId)` → `PaymentValidException(INVALID_USER_ID)` 발생
 - 구매자 본인만 해당 주문의 승인을 요청할 수 있음
-
-### 시나리오 3: 결제 키 교체
-
-이미 `IN_PROGRESS` 상태로 전환되어 `paymentKey = "pk_abc"`가 기록된 결제에 대해, 공격자가 `paymentKey = "pk_xyz"`로 재승인을 시도한 경우.
-
-- `PaymentEvent.paymentKey` = "pk_abc" (null이 아님)
-- `command.getPaymentKey()` = "pk_xyz"
-- `!this.paymentKey.equals(paymentKey)` → `PaymentValidException(INVALID_PAYMENT_KEY)` 발생
-- 한 번 기록된 결제 키는 변경 불가
 
 ---
 
@@ -211,8 +196,7 @@ flowchart LR
 |-------------------------------------------------|------------------------------------------------------------|
 | 클라이언트에서 금액 필드 제거 (`CheckoutCommand`에 금액 없음)     | 금액 위변조의 근본 원인 차단. 서버가 DB 가격 × 수량으로 계산하여 클라이언트 신뢰 의존 제거     |
 | `validateConfirmRequest()`를 도메인 엔티티 메서드로 배치     | 검증 로직이 도메인 규칙이므로 엔티티에 위치. Application 계층 변경 없이 검증 항목 추가 가능 |
-| 4가지 검증을 순차 실행 후 즉시 예외                           | 하나라도 실패하면 승인 자체를 차단. 부분 통과로 인한 보안 허점 방지                    |
-| `paymentKey` 조건부 검증 (null일 때 skip)              | 최초 승인 시에는 아직 paymentKey가 없으므로 검증 불가. 재시도 시에만 키 변경 여부 확인    |
+| 3가지 검증을 순차 실행 후 즉시 예외                           | 하나라도 실패하면 승인 자체를 차단. 부분 통과로 인한 보안 허점 방지                    |
 | Checkout 시점에 `PaymentEvent` + `PaymentOrder` 생성 | 승인 전에 서버 측 정답 데이터를 확보하여, confirm 시점에 비교 기준으로 사용            |
 | PG 조회 후 승인 (선행 조회 패턴)                           | PG에서 결제 정보를 먼저 조회하여 서버 DB와 교차 검증. 외부 장애 시 불필요한 승인 시도 방지    |
 | 검증 실패 시 `PaymentValidException` 사용              | `PaymentStatusException`(상태 전이 오류)과 구분하여 에러 원인 식별 용이       |
@@ -226,7 +210,7 @@ flowchart LR
 - [보상 트랜잭션](compensation-tx) — 검증 통과 후 재고 감소 실패 시 보상 처리
 - [트랜잭션 범위](tx-scope) — 검증·재고 감소·상태 전이의 트랜잭션 경계
 - [멱등성](idempotency) — Checkout 멱등성 키와 중복 요청 처리
-- [재시도·복구](retry-recovery) — 승인 실패 후 재시도 시 결제 키 검증이 동작하는 맥락
+- [재시도·복구](retry-recovery) — 승인 실패 후 재시도 흐름
 
 ---
 

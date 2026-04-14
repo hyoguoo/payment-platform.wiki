@@ -5,6 +5,8 @@
 > **Note**: 이 문서는 Phase 2에서 최초 도입한 복구 모델을 다룬다.
 > Phase 5(비동기 결제 아키텍처 전환)에서 상태 머신과 복구 체계가 전면 개편되었다 — [결제 상태 관리](state-management) 참고.
 
+> ⚠️ **CAUTION**: 아래 내용은 Phase 2 시점의 설계이며, 현재 시스템에서는 사용하지 않는다. `UNKNOWN` 상태는 `RETRYING`으로, 하드코딩된 재시도 한도는 `RetryPolicy` 도메인 객체로, 고정 폴링 재시도는 FIXED/EXPONENTIAL 백오프로 각각 대체되었다. 현재 시스템의 복구 체계는 [결제 상태 관리](state-management)를 참고한다.
+
 ---
 
 ## 문제 배경

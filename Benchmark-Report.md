@@ -32,9 +32,10 @@ graph TB
     subgraph App["Spring Boot App"]
         Controller["PaymentController"]
         SyncSvc["PaymentConfirmServiceImpl\n(Sync)"]
-        AsyncSvc["AsyncConfirmService\n(Async)"]
-        ImmediateHandler["AsyncImmediateEventHandler\n(@Async + @TransactionalEventListener)"]
-        Worker["AsyncWorker\n(@Scheduled fixedDelay=5000ms)"]
+        AsyncSvc["OutboxAsyncConfirmService\n(Async)"]
+        Channel["PaymentConfirmChannel\n(LinkedBlockingQueue)"]
+        ImmediateWorker["OutboxImmediateWorker\n(Virtual Thread, SmartLifecycle)"]
+        OutboxWorker["OutboxWorker\n(@Scheduled 폴백)"]
     end
 
     subgraph Infra["Infrastructure"]
@@ -48,11 +49,12 @@ graph TB
     SyncSvc -->|" Toss API 동기 호출 "| TossAPI
     SyncSvc --> DB
     AsyncSvc -->|" PENDING 기록 후 202 "| DB
-    AsyncSvc -->|" ApplicationEvent 발행 "| ImmediateHandler
-    ImmediateHandler -->|" Toss API 비동기 호출 "| TossAPI
-    ImmediateHandler --> DB
-    Worker -->|" PENDING 배치 폴백 처리 "| DB
-    Worker --> TossAPI
+    AsyncSvc -->|" AFTER_COMMIT 이벤트 "| Channel
+    Channel -->|" take() "| ImmediateWorker
+    ImmediateWorker -->|" Toss API 비동기 호출 "| TossAPI
+    ImmediateWorker --> DB
+    OutboxWorker -->|" PENDING 배치 폴백 처리 "| DB
+    OutboxWorker --> TossAPI
 ```
 
 ---
@@ -90,7 +92,7 @@ sequenceDiagram
     participant DB
     participant EventBus
     Client ->> Server: POST /confirm
-    Server ->> DB: 단일 TX — PaymentEvent(IN_PROGRESS) + 재고 감소 + PaymentAsync(PENDING)
+    Server ->> DB: 단일 TX — PaymentEvent(IN_PROGRESS) + 재고 감소 + PaymentOutbox(PENDING)
     Server ->> EventBus: ApplicationEvent 발행 (TX 커밋 이후)
     Server -->> Client: 202 Accepted
     Note over EventBus: AFTER_COMMIT 이후 비동기 처리
@@ -104,24 +106,24 @@ DB 쓰기만 하고 즉시 202 반환. 클라이언트는 Toss API 지연을 체
 
 ```mermaid
 sequenceDiagram
-    participant EventBus
-    participant ImmediateHandler
-    participant AsyncWorker
+    participant Channel as PaymentConfirmChannel
+    participant ImmediateWorker as OutboxImmediateWorker
+    participant OutboxWorker
     participant DB
     participant TossAPI
-    Note over ImmediateHandler: Primary Path — TX 커밋 직후 즉시 실행
-    EventBus ->> ImmediateHandler: PaymentConfirmEvent
-    ImmediateHandler ->> DB: claimToInFlight (REQUIRES_NEW TX)
-    ImmediateHandler ->> TossAPI: POST /confirm
-    ImmediateHandler ->> DB: PaymentEvent: DONE, PaymentAsync: DONE
-    Note over AsyncWorker: Fallback Path — fixedDelay=5000ms
-    AsyncWorker ->> DB: findPendingBatch
-    AsyncWorker ->> DB: claimToInFlight
-    AsyncWorker ->> TossAPI: POST /confirm
-    AsyncWorker ->> DB: PaymentEvent: DONE, PaymentAsync: DONE
+    Note over ImmediateWorker: Primary Path — 채널 수신 즉시 처리 (VT)
+    Channel ->> ImmediateWorker: take() — orderId 수신
+    ImmediateWorker ->> DB: claimToInFlight
+    ImmediateWorker ->> TossAPI: POST /confirm
+    ImmediateWorker ->> DB: PaymentEvent: DONE, PaymentOutbox: DONE
+    Note over OutboxWorker: Fallback Path — 주기적 폴링
+    OutboxWorker ->> DB: findPendingBatch
+    OutboxWorker ->> DB: claimToInFlight
+    OutboxWorker ->> TossAPI: POST /confirm
+    OutboxWorker ->> DB: PaymentEvent: DONE, PaymentOutbox: DONE
 ```
 
-ImmediateHandler가 정상 경로. Worker는 실패·누락 레코드의 안전망.
+OutboxImmediateWorker가 정상 경로. OutboxWorker는 실패·누락 레코드의 안전망.
 
 ---
 
@@ -544,7 +546,7 @@ async confirm TX(DB 여러 건 write) 오버헤드 + 저지연에서 Toss 처리
 **3. 최종 결론**
 
 - **Async 패턴**은 응답 속도 단축보다 **동시성 가용성 확보 및 장애 회복력(Resilience) 강화**에 핵심 가치가 있음.
-- 평시(저지연)에는 Sync와 유사한 성능을 유지하되, 외압(고지연) 상황에서 시스템이 붕괄되지 않도록 지탱하는 **'안전장치'**로서의 역할이 데이터로 입증됨.
+- 평시(저지연)에는 Sync와 유사한 성능을 유지하되, 외압(고지연) 상황에서 시스템이 붕괴되지 않도록 지탱하는 **'안전장치'**로서의 역할이 데이터로 입증됨.
 
 ---
 

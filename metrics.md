@@ -80,6 +80,8 @@ Micrometer를 통해 결제 도메인에 특화된 지표를 수집한다. 모�
 `PaymentStateMetrics`는 `@Scheduled`로 주기적(기본 10초)으로 DB를 폴링하여 `PaymentEventStatus`별 건수를 Gauge로 갱신한다.
 `@PostConstruct`에서 모든 상태에 대해 Gauge를 사전 등록하고, `ConcurrentHashMap<PaymentEventStatus, AtomicLong>`으로 값을 관리한다.
 
+폴링 쿼리는 `status` 컬럼의 인덱스를 활용한 `COUNT ... GROUP BY status` 단일 쿼리로 실행되며, 10초 주기의 경량 집계이므로 일반적인 트래픽 수준에서 DB 부하는 무시할 수 있다. 대규모 트래픽 환경에서는 읽기 전용 레플리카로 폴링 대상을 분리하거나, 폴링 주기를 조정하여 부하를 제어할 수 있다.
+
 ### PaymentTransitionMetrics — 상태 전환 추적
 
 `PaymentTransitionMetrics`는 상태 전환이 발생할 때마다 Counter를 증가시키고, 전환 소요 시간을 Timer로 기록한다.
