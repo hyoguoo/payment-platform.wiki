@@ -1,4 +1,4 @@
-# 전략 패턴 기반 PG 독립성 확보
+# 전략 패턴 기반 멀티 PG 연동
 
 > ETC · 설계 유연성
 
@@ -20,9 +20,10 @@ PaymentConfirmService → TossPaymentsHttpClient  ← 구현체에 직접 의존
 
 ## 아키텍처 개요
 
-Application 레이어는 `PaymentGatewayPort` 인터페이스에만 의존하고,
-Infrastructure 레이어에서 전략 패턴으로 실제 PG 구현체를 선택한다.
-여기에 더해, `payment` 모듈과 `paymentgateway` 모듈 사이에는 바운디드 컨텍스트 경계가 존재하여 이중 격리 구조를 형성한다.
+Application 레이어는 `PaymentGatewayPort` 인터페이스에만 의존하고, Infrastructure 레이어에서 전략 패턴으로 실제 PG 구현체를 선택한다.
+
+- 현재 Toss와 NicePay 두 전략이 구현되어 있으며, 결제건마다 `gatewayType`으로 올바른 PG를 라우팅
+- `payment` 모듈과 `paymentgateway` 모듈 사이에는 바운디드 컨텍스트 경계가 존재하여 이중 격리 구조 형성
 
 ```mermaid
 graph TB
@@ -38,17 +39,20 @@ graph TB
 
         subgraph "Strategy Implementations"
             Toss["TossPaymentGatewayStrategy"]
-            Future["Other PG Strategy ...\n확장 가능"]
+            Nicepay["NicepayPaymentGatewayStrategy"]
         end
     end
 
     subgraph "Bounded Context 경계"
-        Receiver["PaymentGatewayInternalReceiver\n(paymentgateway 도메인 진입점)"]
+        TossReceiver["TossGatewayInternalReceiver\n(Toss 진입점)"]
+        NicepayReceiver["NicepayGatewayInternalReceiver\n(NicePay 진입점)"]
     end
 
     subgraph "paymentgateway 도메인"
-        GWService["PaymentGatewayService"]
+        TossService["TossApiCallUseCase"]
+        NicepayService["NicepayApiCallUseCase"]
         TossAPI["Toss Payments API"]
+        NicepayAPI["NicePay API"]
     end
 
     Service -->|의존| Port
@@ -56,43 +60,74 @@ graph TB
     Adapter -->|위임| Factory
     Factory -->|선택| Strategy
     Strategy -.->|구현| Toss
-    Strategy -.->|확장 가능| Future
-    Toss -->|호출| Receiver
-    Receiver -->|위임| GWService
-    GWService -->|HTTP| TossAPI
+    Strategy -.->|구현| Nicepay
+    Toss -->|호출| TossReceiver
+    Nicepay -->|호출| NicepayReceiver
+    TossReceiver -->|위임| TossService
+    NicepayReceiver -->|위임| NicepayService
+    TossService -->|HTTP| TossAPI
+    NicepayService -->|HTTP| NicepayAPI
     style Port fill: #e1f5ff, color: #000
     style Strategy fill: #e1f5ff, color: #000
     style Adapter fill: #fff4e1, color: #000
     style Factory fill: #fff4e1, color: #000
     style Toss fill: #e8f5e9, color: #000
-    style Future fill: #f5f5f5, stroke-dasharray: 5 5, color: #000
-    style Receiver fill: #fce4ec, color: #000
+    style Nicepay fill: #e8f5e9, color: #000
+    style TossReceiver fill: #fce4ec, color: #000
+    style NicepayReceiver fill: #fce4ec, color: #000
 ```
 
 ---
 
-## 호출 흐름 시퀀스
+## 결제건별 PG 라우팅
 
-승인 요청(`confirm`)의 전체 호출 흐름을 시퀀스 다이어그램으로 표현한다.
+결제 승인 요청 시 `PaymentEvent`에 `gatewayType`이 기록되며, 이후 복구 사이클에서도 해당 필드를 읽어 올바른 PG 전략을 선택한다.
+
+```mermaid
+flowchart TD
+    A[결제 승인 요청] --> B[InternalPaymentGatewayAdapter]
+    B --> C{결제건의 gatewayType}
+    C -->|TOSS| D[TossPaymentGatewayStrategy]
+    C -->|NICEPAY| E[NicepayPaymentGatewayStrategy]
+    D --> F[Toss API 호출]
+    E --> G["NicePay API 호출\nPOST /v1/payments/{tid}"]
+    F --> H{결과}
+    G --> I{결과}
+    H -->|성공| J[승인 완료]
+    H -->|실패| K[에러코드 분류]
+    I -->|0000| J
+    I -->|2201 중복| L["보상 조회\nGET /v1/payments/{tid}"]
+    I -->|기타 에러| K
+    L --> M{status=paid + 금액 일치?}
+    M -->|일치| J
+    M -->|불일치| N[비재시도 실패]
+    K -->|재시도 가능| O[재시도]
+    K -->|재시도 불가| N
+```
+
+`InternalPaymentGatewayAdapter`는 confirm/cancel 시 요청의 `gatewayType`으로, getStatus 시 `PaymentEvent`에 저장된 `gatewayType`으로
+전략을 선택한다.
+기존 레코드(gatewayType이 null)는 `resolveGatewayType()`에서 `properties.getType()` 기본값으로 폴백한다.
+
+---
+
+## 호출 흐름 시퀀스 — Toss
 
 ```mermaid
 sequenceDiagram
     participant UC as PaymentCommandUseCase
     participant Port as PaymentGatewayPort
     participant Adapter as InternalPaymentGatewayAdapter
-    participant Props as PaymentGatewayProperties
     participant Factory as PaymentGatewayFactory
     participant Strategy as TossPaymentGatewayStrategy
-    participant Receiver as PaymentGatewayInternalReceiver
-    participant GWService as PaymentGatewayService
+    participant Receiver as TossGatewayInternalReceiver
+    participant GWService as TossApiCallUseCase
     participant API as Toss Payments API
-    UC ->> Port: confirm(PaymentConfirmRequest)
+    UC ->> Port: confirm(request)
     Note over UC, Port: Application Layer 경계
     Port ->> Adapter: confirm(request)
-    Adapter ->> Props: getType()
-    Props -->> Adapter: PaymentGatewayType.TOSS
+    Adapter ->> Adapter: resolveGatewayType(request.gatewayType)
     Adapter ->> Factory: getStrategy(TOSS)
-    Factory ->> Factory: strategies.stream()<br/>.filter(s -> s.supports(TOSS))
     Factory -->> Adapter: TossPaymentGatewayStrategy
     Adapter ->> Strategy: confirm(request)
     Strategy ->> Strategy: TossConfirmGatewayCommand 생성<br/>(idempotencyKey 포함)
@@ -105,8 +140,45 @@ sequenceDiagram
     Receiver -->> Strategy: TossPaymentResponse
     Strategy ->> Strategy: convertToPaymentConfirmResult()
     Strategy -->> Adapter: PaymentConfirmResult
-    Adapter -->> Port: PaymentConfirmResult
-    Port -->> UC: PaymentConfirmResult
+```
+
+## 호출 흐름 시퀀스 — NicePay
+
+```mermaid
+sequenceDiagram
+    participant UC as PaymentCommandUseCase
+    participant Port as PaymentGatewayPort
+    participant Adapter as InternalPaymentGatewayAdapter
+    participant Factory as PaymentGatewayFactory
+    participant Strategy as NicepayPaymentGatewayStrategy
+    participant Receiver as NicepayGatewayInternalReceiver
+    participant GWService as NicepayApiCallUseCase
+    participant API as NicePay API
+    UC ->> Port: confirm(request)
+    Port ->> Adapter: confirm(request)
+    Adapter ->> Adapter: resolveGatewayType(request.gatewayType)
+    Adapter ->> Factory: getStrategy(NICEPAY)
+    Factory -->> Adapter: NicepayPaymentGatewayStrategy
+    Adapter ->> Strategy: confirm(request)
+    Strategy ->> Strategy: NicepayConfirmGatewayCommand 생성
+    Note over Strategy, Receiver: Bounded Context 경계
+    Strategy ->> Receiver: confirmPayment(NicepayConfirmRequest)
+    Receiver ->> GWService: confirmPayment(command)
+    GWService ->> API: POST /v1/payments/{tid}
+    alt 성공 (resultCode=0000)
+        API -->> GWService: NicepayPaymentInfo (status=paid)
+        GWService -->> Receiver: NicepayPaymentInfo
+    else 중복 승인 (resultCode=2201)
+        API -->> GWService: 에러 응답
+        GWService ->> GWService: handleDuplicateApprovalCompensation
+        GWService ->> API: GET /v1/payments/{tid}
+        API -->> GWService: NicepayPaymentInfo
+        GWService ->> GWService: status==paid AND 금액 일치 검증
+        GWService -->> Receiver: NicepayPaymentInfo (보상 성공)
+    end
+    Receiver -->> Strategy: NicepayPaymentResponse
+    Strategy ->> Strategy: convertToPaymentConfirmResult()
+    Strategy -->> Adapter: PaymentConfirmResult
 ```
 
 ---
@@ -127,14 +199,18 @@ payment/infrastructure/internal/InternalPaymentGatewayAdapter.java  ← 구현�
 
 ### 두 번째 경계: 바운디드 컨텍스트 (모듈 간 통신)
 
-`payment` 모듈의 `TossPaymentGatewayStrategy`는 `paymentgateway` 모듈에 직접 접근하지 않고, `PaymentGatewayInternalReceiver`를 경유한다.
-이 Receiver는 `paymentgateway` 도메인의 Presentation 레이어에 위치한 내부 파사드로, HTTP 엔드포인트가 아닌 Java 메서드 호출로 동작한다.
+각 PG 전략은 `paymentgateway` 모듈에 직접 접근하지 않고, PG별 `InternalReceiver`를 경유한다.
+Receiver는 `paymentgateway` 도메인의 Presentation 레이어에 위치한 내부 파사드로, HTTP 엔드포인트가 아닌 Java 메서드 호출로 동작한다.
 
 ```
-[payment 모듈]                              [paymentgateway 모듈]
-TossPaymentGatewayStrategy                  PaymentGatewayInternalReceiver
-  → PaymentGatewayInternalReceiver            → PaymentGatewayService (Port)
-                                                → TossPaymentsHttpClient (외부 API)
+[payment 모듈]                                 [paymentgateway 모듈]
+TossPaymentGatewayStrategy                     TossGatewayInternalReceiver
+  → TossGatewayInternalReceiver                  → TossApiCallUseCase (Port)
+                                                   → HttpTossOperator (외부 API)
+
+NicepayPaymentGatewayStrategy                  NicepayGatewayInternalReceiver
+  → NicepayGatewayInternalReceiver               → NicepayApiCallUseCase (Port)
+                                                   → HttpNicepayOperator (외부 API)
 ```
 
 이 구조 덕분에 `paymentgateway` 모듈 내부의 도메인 로직(멱등성 키 처리, HTTP 클라이언트 구현 등)이 변경되어도 `payment` 모듈에는 영향이 없다.
@@ -143,16 +219,18 @@ TossPaymentGatewayStrategy                  PaymentGatewayInternalReceiver
 
 ## 레이어별 역할
 
-| 컴포넌트                             | 위치                            | 패키지 경로                                | 역할                                        |
-|----------------------------------|-------------------------------|---------------------------------------|-------------------------------------------|
-| `PaymentGatewayPort`             | Application (payment)         | `payment.application.port`            | PG 기능 추상화 인터페이스. Application은 이것만 안다      |
-| `InternalPaymentGatewayAdapter`  | Infrastructure (payment)      | `payment.infrastructure.internal`     | Port 구현체. Factory에 전략 선택을 위임              |
-| `PaymentGatewayProperties`       | Infrastructure (payment)      | `payment.infrastructure.gateway`      | `payment.gateway.type` 설정값을 바인딩하는 설정 객체   |
-| `PaymentGatewayFactory`          | Infrastructure (payment)      | `payment.infrastructure.gateway`      | `supports()` 패턴으로 설정에 맞는 Strategy 선택      |
-| `PaymentGatewayStrategy`         | Infrastructure (payment)      | `payment.infrastructure.gateway`      | PG별 구현 인터페이스. `supports(type)` 메서드 포함     |
-| `TossPaymentGatewayStrategy`     | Infrastructure (payment)      | `payment.infrastructure.gateway.toss` | Toss API 실제 호출 구현체                        |
-| `PaymentGatewayType`             | Infrastructure (payment)      | `payment.infrastructure.gateway`      | PG 종류를 나타내는 enum (`TOSS`)                 |
-| `PaymentGatewayInternalReceiver` | Presentation (paymentgateway) | `paymentgateway.presentation`         | paymentgateway 도메인의 내부 진입점 (바운디드 컨텍스트 경계) |
+| 컴포넌트                             | 위치                            | 패키지 경로                                   | 역할                                      |
+|----------------------------------|-------------------------------|------------------------------------------|-----------------------------------------|
+| `PaymentGatewayPort`             | Application (payment)         | `payment.application.port`               | PG 기능 추상화 인터페이스. Application은 이것만 안다    |
+| `InternalPaymentGatewayAdapter`  | Infrastructure (payment)      | `payment.infrastructure.internal`        | Port 구현체. Factory에 전략 선택을 위임            |
+| `PaymentGatewayProperties`       | Infrastructure (payment)      | `payment.infrastructure.gateway`         | `payment.gateway.type` 설정값을 바인딩하는 설정 객체 |
+| `PaymentGatewayFactory`          | Infrastructure (payment)      | `payment.infrastructure.gateway`         | `supports()` 패턴으로 설정에 맞는 Strategy 선택    |
+| `PaymentGatewayStrategy`         | Infrastructure (payment)      | `payment.infrastructure.gateway`         | PG별 구현 인터페이스. `supports(type)` 메서드 포함   |
+| `TossPaymentGatewayStrategy`     | Infrastructure (payment)      | `payment.infrastructure.gateway.toss`    | Toss API 호출 구현체                         |
+| `NicepayPaymentGatewayStrategy`  | Infrastructure (payment)      | `payment.infrastructure.gateway.nicepay` | NicePay API 호출 구현체                      |
+| `PaymentGatewayType`             | Domain (payment)              | `payment.domain.enums`                   | PG 종류를 나타내는 enum (`TOSS`, `NICEPAY`)    |
+| `TossGatewayInternalReceiver`    | Presentation (paymentgateway) | `paymentgateway.presentation`            | Toss 도메인의 내부 진입점 (바운디드 컨텍스트 경계)         |
+| `NicepayGatewayInternalReceiver` | Presentation (paymentgateway) | `paymentgateway.presentation`            | NicePay 도메인의 내부 진입점 (바운디드 컨텍스트 경계)      |
 
 ---
 
@@ -177,18 +255,39 @@ public class PaymentGatewayFactory {
 }
 ```
 
-`InternalPaymentGatewayAdapter`는 매 호출 시 `PaymentGatewayProperties.getType()`으로 현재 설정된 PG 타입을 조회하고, Factory에 전달한다.
+`InternalPaymentGatewayAdapter`는 매 호출 시 요청의 `gatewayType`으로 전략을 선택한다.
+기존 레코드(gatewayType이 null)는 `resolveGatewayType()`에서 `properties.getType()` 기본값으로 폴백한다.
 
 ```java
 // InternalPaymentGatewayAdapter.java (발췌)
-void example() {
-    PaymentGatewayStrategy strategy = factory.getStrategy(properties.getType());
-    return strategy.confirm(request);
+private PaymentGatewayType resolveGatewayType(PaymentGatewayType gatewayType) {
+    return gatewayType != null ? gatewayType : properties.getType();
 }
 ```
 
 이 구조의 핵심은 새 전략을 추가할 때 Factory 코드를 수정할 필요가 없다는 점이다.
 `PaymentGatewayStrategy`를 구현한 새 `@Component`를 등록하면, Spring이 자동으로 `strategies` 리스트에 포함시킨다.
+
+---
+
+## NicePay 멱등성 보상 패턴
+
+NicePay는 Toss와 달리 `Idempotency-Key` 헤더를 지원하지 않는다. 중복 승인 시 에러코드 `2201`을 반환하며,
+이를 감지하면 `tid`(= paymentKey)로 PG 상태를 재조회하여 `status==paid AND 금액 일치`를 검증한 뒤 SUCCESS로 처리한다.
+
+| PG      | 멱등성 보장 방식                         |
+|---------|-----------------------------------|
+| Toss    | `Idempotency-Key` 헤더 (PG가 자체 처리)  |
+| NicePay | 2201 에러 감지 → 조회 API 보상 (클라이언트 처리) |
+
+### NicePay 에러 분류
+
+| 에러코드                          | 분류     | 처리                                    |
+|-------------------------------|--------|---------------------------------------|
+| `0000`                        | 성공     | 정상 완료                                 |
+| `2201`                        | 중복 승인  | 보상 조회 → 검증 후 SUCCESS                  |
+| `2159`, `A246`, `A299`        | 재시도 가능 | `PaymentGatewayRetryableException`    |
+| `3011`~`3014`, `2152`, `2156` | 재시도 불가 | `PaymentGatewayNonRetryableException` |
 
 ---
 
@@ -199,95 +298,18 @@ PG 타입과 PG별 설정은 `PaymentGatewayProperties`를 통해 외부에서 �
 ```yaml
 payment:
   gateway:
-    type: TOSS                                    # PaymentGatewayType enum 값
+    type: TOSS                                    # PaymentGatewayType enum 값 (TOSS / NICEPAY)
     toss:
-      base-url: https://api.tosspayments.com      # Toss API 기본 URL
-      secret-key: ${TOSS_SECRET_KEY}              # 시크릿 키 (환경변수)
-      connect-timeout: 3000                       # 연결 타임아웃 (ms)
-      read-timeout: 10000                         # 읽기 타임아웃 (ms)
+      base-url: https://api.tosspayments.com
+      secret-key: ${TOSS_SECRET_KEY}
+      connect-timeout: 3000
+      read-timeout: 10000
+    nicepay:
+      base-url: https://sandbox-api.nicepay.co.kr
+      secret-key: ${NICEPAY_SECRET_KEY}
 ```
 
 `type` 필드의 기본값은 `TOSS`이며, `@DefaultValue("TOSS")`로 선언되어 있어 설정 누락 시에도 안전하게 동작한다.
-
----
-
-## 새 PG 추가 시 구체적 단계
-
-Application 레이어(`PaymentCommandUseCase` 등)는 전혀 수정하지 않는다. 변경은 Infrastructure 레이어에만 국한된다.
-
-### 1단계: PaymentGatewayType에 새 타입 추가
-
-```java
-public enum PaymentGatewayType {
-    TOSS,
-    NICE    // 새 PG 추가
-}
-```
-
-### 2단계: PaymentGatewayStrategy 구현체 작성
-
-```java
-
-@Component
-@RequiredArgsConstructor
-public class NicePaymentGatewayStrategy implements PaymentGatewayStrategy {
-
-    private final NicePaymentGatewayInternalReceiver niceReceiver;
-
-    @Override
-    public boolean supports(PaymentGatewayType type) {
-        return type == PaymentGatewayType.NICE;
-    }
-
-    @Override
-    public PaymentConfirmResult confirm(PaymentConfirmRequest request) {
-        // NICE API 호출 로직
-    }
-
-    @Override
-    public PaymentCancelResult cancel(PaymentCancelRequest request) {
-        // NICE API 취소 로직
-    }
-
-    @Override
-    public PaymentStatusResult getStatus(String paymentKey) {
-        // NICE API 상태 조회
-    }
-
-    @Override
-    public PaymentStatusResult getStatusByOrderId(String orderId) {
-        // NICE API orderId 기반 상태 조회
-    }
-}
-```
-
-### 3단계: application.yml 설정 변경
-
-```yaml
-payment:
-  gateway:
-    type: NICE    # TOSS → NICE 전환
-    nice:
-      base-url: https://api.nicepay.co.kr
-      secret-key: ${NICE_SECRET_KEY}
-```
-
-### 4단계: PaymentGatewayProperties에 새 PG 설정 추가
-
-```java
-
-@Getter
-@ConfigurationProperties(prefix = "payment.gateway")
-public class PaymentGatewayProperties {
-
-    private final PaymentGatewayType type;
-    private final Toss toss;
-    private final Nice nice;    // 새 PG 설정 추가
-    // ...
-}
-```
-
-**Factory 코드 수정 불필요** — `supports()` 패턴 덕분에 `PaymentGatewayFactory`는 변경 없이 새 전략을 자동으로 인식한다.
 
 ---
 
@@ -295,27 +317,42 @@ public class PaymentGatewayProperties {
 
 `PaymentGatewayPort`가 제공하는 4개 메서드와 각각의 용도는 다음과 같다.
 
-| 메서드                                  | 반환 타입                  | 용도                                           |
-|--------------------------------------|------------------------|----------------------------------------------|
-| `confirm(PaymentConfirmRequest)`     | `PaymentConfirmResult` | PG 승인 요청                                     |
-| `cancel(PaymentCancelRequest)`       | `PaymentCancelResult`  | PG 취소 요청                                     |
-| `getStatus(String paymentKey)`       | `PaymentStatusResult`  | paymentKey 기반 상태 조회 (향후 정산/대사 용도로 예약)        |
-| `getStatusByOrderId(String orderId)` | `PaymentStatusResult`  | orderId 기반 상태 조회 (복구 사이클 getStatus 선행 조회 경로) |
+| 메서드                                                                  | 반환 타입                  | 용도                                           |
+|----------------------------------------------------------------------|------------------------|----------------------------------------------|
+| `confirm(PaymentConfirmRequest)`                                     | `PaymentConfirmResult` | PG 승인 요청                                     |
+| `cancel(PaymentCancelRequest)`                                       | `PaymentCancelResult`  | PG 취소 요청                                     |
+| `getStatus(String paymentKey, PaymentGatewayType gatewayType)`       | `PaymentStatusResult`  | paymentKey 기반 상태 조회 (향후 정산/대사 용도로 예약)        |
+| `getStatusByOrderId(String orderId, PaymentGatewayType gatewayType)` | `PaymentStatusResult`  | orderId 기반 상태 조회 (복구 사이클 getStatus 선행 조회 경로) |
+
+`getStatus`, `getStatusByOrderId` 메서드는 `gatewayType` 파라미터를 받아 결제건에 기록된 PG 전략으로 조회한다.
+
+---
+
+## 벤더 중립 예외 체계
+
+PG 전략은 벤더별 에러를 공통 예외로 변환한다. Application 레이어는 벤더에 무관하게 동일한 예외 타입으로 분기한다.
+
+| 예외                                    | 용도                               |
+|---------------------------------------|----------------------------------|
+| `PaymentGatewayRetryableException`    | 일시적 오류, 재시도 가능 (Toss·NicePay 공통) |
+| `PaymentGatewayNonRetryableException` | 영구적 오류, 재시도 불가 (Toss·NicePay 공통) |
 
 ---
 
 ## 설계 결정 요약
 
-| 결정                                         | 대안                            | 선택 이유                                                  |
-|--------------------------------------------|-------------------------------|--------------------------------------------------------|
-| Port 인터페이스 분리 (헥사고날)                       | Service에서 직접 HTTP 호출          | Application 레이어의 PG 무관성 보장, 테스트 시 Fake 주입 가능           |
-| Strategy 패턴 + `supports()` 메서드             | if-else / switch 분기           | OCP 준수, 새 전략 추가 시 Factory 코드 수정 불필요                    |
-| Spring `List<Strategy>` 자동 주입              | 수동 Map 등록                     | `@Component`만 선언하면 자동 등록, 설정 코드 제거                     |
-| `PaymentGatewayProperties`로 타입 외부화         | enum 하드코딩                     | 설정 파일 변경만으로 PG 전환 가능, 환경별 분리 용이                        |
-| InternalReceiver 바운디드 컨텍스트 경계              | 직접 Service 호출                 | 모듈 간 결합도 최소화, paymentgateway 도메인 내부 변경의 payment 전파 차단  |
-| 멱등성 키를 Strategy에서 생성                       | Adapter 또는 UseCase에서 생성       | PG마다 멱등성 키 포맷이 다를 수 있으므로 전략별 제어                        |
-| `UnsupportedPaymentGatewayException` 전용 예외 | 범용 `IllegalArgumentException` | 요청된 PG 타입 정보를 포함하여 디버깅 용이, 에러 코드 체계 통합                 |
-| `getStatusByOrderId` checked exception 선언  | 런타임 예외로 통일                    | 복구 사이클에서 retryable/non-retryable 분기를 호출부에서 명시적으로 처리 강제 |
+| 결정                                         | 대안                            | 선택 이유                                                 |
+|--------------------------------------------|-------------------------------|-------------------------------------------------------|
+| Port 인터페이스 분리 (헥사고날)                       | Service에서 직접 HTTP 호출          | Application 레이어의 PG 무관성 보장, 테스트 시 Fake 주입 가능          |
+| Strategy 패턴 + `supports()` 메서드             | if-else / switch 분기           | OCP 준수, 새 전략 추가 시 Factory 코드 수정 불필요                   |
+| Spring `List<Strategy>` 자동 주입              | 수동 Map 등록                     | `@Component`만 선언하면 자동 등록, 설정 코드 제거                    |
+| `PaymentGatewayType`을 도메인 enum으로 배치        | Infrastructure에 배치            | 결제건마다 `gatewayType`을 도메인 엔티티에 기록해야 하므로 도메인 소속이 자연스러움  |
+| `gatewayType` 결제건별 저장                      | 전역 설정으로 고정                    | 복구 사이클에서 결제건의 PG를 정확히 식별, 멀티 PG 동시 운영 가능              |
+| InternalReceiver 바운디드 컨텍스트 경계              | 직접 Service 호출                 | 모듈 간 결합도 최소화, paymentgateway 도메인 내부 변경의 payment 전파 차단 |
+| 멱등성 키를 Strategy에서 생성                       | Adapter 또는 UseCase에서 생성       | PG마다 멱등성 키 포맷이 다를 수 있으므로 전략별 제어                       |
+| NicePay tid → paymentKey 매핑                | 별도 tid 필드 추가                  | 도메인 모델 변경 최소화, 기존 confirm/cancel 인터페이스 재사용            |
+| NicePay 2201 보상 패턴                         | 별도 멱등성 키 관리 테이블               | NicePay가 제공하는 에러코드 활용, 추가 인프라 불필요                     |
+| `UnsupportedPaymentGatewayException` 전용 예외 | 범용 `IllegalArgumentException` | 요청된 PG 타입 정보를 포함하여 디버깅 용이, 에러 코드 체계 통합                |
 
 ---
 

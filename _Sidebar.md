@@ -37,7 +37,7 @@
 
 **ETC · 설계 유연성**
 
-- [전략 패턴 기반 PG 독립성 확보](pg-strategy)
+- [전략 패턴 기반 멀티 PG 연동](pg-strategy)
 
 **ETC · AI 기반 개발 워크플로우**
 
