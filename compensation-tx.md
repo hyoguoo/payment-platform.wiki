@@ -2,6 +2,8 @@
 
 > Phase 4 · 데이터 정합성 심화 및 중복 제어
 
+> ⚠️ **Phase 4 시점 — 이후 진화함**: D12 가드 로직 자체는 유지되며, MSA 분리 후 재고 복구는 product-service 호출 (cross-service Kafka 이벤트) 로 진화했다. 단일 모듈 내 보상에서 분산 보상 흐름으로. 현재 시스템은 [event-driven-choreography](event-driven-choreography) / [message-delivery-and-dedupe](message-delivery-and-dedupe) 참고.
+
 ---
 
 ## 문제 배경

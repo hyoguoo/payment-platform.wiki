@@ -8,6 +8,17 @@
 
 ---
 
+## 🌐 MSA & 메시징
+
+- [MSA 전환](msa-transition)
+- [이벤트 드리븐 코레오그래피](event-driven-choreography)
+- [Outbox 패턴](outbox-pattern)
+    - [채널 디스패치 (패턴 B 상세)](outbox-channel-dispatch)
+- [메시지 전달 보장 + dedupe](message-delivery-and-dedupe)
+- [분산 트레이싱](trace-propagation)
+
+---
+
 ## 🗺️ 개발 여정
 
 **Phase 1 · 데이터 정합성 확립**

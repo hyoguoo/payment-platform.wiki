@@ -2,6 +2,8 @@
 
 > Phase 5 · 비동기 결제 아키텍처 전환
 
+> ⚠️ **Phase 5 시점 — 이후 진화함**: 본문은 모놀리스 시점 `PaymentConfirmChannel` (LinkedBlockingQueue + 가상 스레드 워커) 패턴을 다룬다. MSA 분리 후 payment-service 는 Kafka 양방향 코레오그래피 + `payment_outbox` 4상태 머신으로 재구성됐고, in-memory channel 패턴은 pg-service 의 `PgOutboxChannel` 에만 유지된다. Outbox 3 모델 (payment / pg / stock) 비교는 [outbox-pattern](outbox-pattern), 토픽 카탈로그와 코레오그래피는 [event-driven-choreography](event-driven-choreography) 참고.
+
 ---
 
 ## 문제 배경

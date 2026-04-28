@@ -2,6 +2,8 @@
 
 > Phase 1 · 데이터 정합성 확립
 
+> ⚠️ **Phase 1 시점 — 이후 진화함**: 본 문서는 모놀리스 시점의 단일 JVM 흐름을 다룬다. 교차 검증 흐름 자체는 유지되나, MSA 분리 후 호출 경계가 HTTP / Kafka 로 바뀌었다 (payment-service ↔ pg-service 는 Kafka 양방향). 현재 시스템은 [architecture](architecture) / [msa-transition](msa-transition) 참고.
+
 ---
 
 ## 문제 배경

@@ -2,6 +2,8 @@
 
 > Phase 3 · 운영 가시성 및 안정성
 
+> ⚠️ **Phase 3 시점 — 이후 진화함**: 본문에 등장하는 클래스명(`FakeTossHttpOperator` / `TossOperator` 등) 은 모놀리스 시점이며 현재 코드에는 없다. Fake 패턴 자체는 유지되며, 현재는 pg-service 의 `FakePgGatewayStrategy` 등으로 재구성됐다. 현재 시스템은 [architecture](architecture) 참고.
+
 ---
 
 ## 문제 배경

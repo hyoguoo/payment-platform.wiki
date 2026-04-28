@@ -2,6 +2,8 @@
 
 > ETC · 설계 유연성
 
+> ⚠️ **모놀리스 시점 — 이후 진화함**: 본문에 등장하는 `PaymentGatewayPort` / `PaymentGatewayFactory` / `InternalReceiver` 도식은 모놀리스 시점 구조다. MSA 분리 후 `InternalReceiver` 폐기, pg-service 가 `PgConfirmStrategySelector` + `TossPaymentGatewayStrategy` / `NicepayPaymentGatewayStrategy` 로 재구성됐다. 호출 경계도 in-process → Kafka 양방향 confirm 으로 이동. 현재 시스템은 [architecture](architecture) / [event-driven-choreography](event-driven-choreography) 참고.
+
 ---
 
 ## 문제 배경

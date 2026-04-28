@@ -2,6 +2,8 @@
 
 > Phase 5 · 비동기 결제 아키텍처 전환
 
+> ⚠️ **Phase 5 시점 — 이후 진화함**: RecoveryDecision + FCG (Final Confirmation Gate) + 격리 사이클은 유지된다. 단 PG 상태 조회 경계가 모놀리스 시점 in-process 호출 → MSA 분리 후 `pg-service` HTTP 호출로 이동했다 (Kafka 양방향 confirm 사이클 안). 토폴로지 / 호출 경계는 [event-driven-choreography](event-driven-choreography) / [architecture](architecture) 참고.
+
 ---
 
 ## 배경

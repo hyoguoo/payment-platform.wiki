@@ -2,6 +2,8 @@
 
 > Phase 3 · 운영 가시성 및 안정성
 
+> ⚠️ **Phase 3 시점 — 이후 진화함**: Micrometer + Prometheus 패턴은 유지되며, MSA 분리 후 패키지가 모놀리스 `core.common.metrics` → 서비스별 `core/metrics` 로 분산됐다. 추가로 분산 트레이스 (Tempo) + 로그 (Loki) 통합으로 확장됐다. 현재 시스템은 [architecture](architecture) 참고.
+
 ---
 
 ## 문제 배경

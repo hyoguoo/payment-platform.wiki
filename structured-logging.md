@@ -2,6 +2,8 @@
 
 > Phase 3 · 운영 가시성 및 안정성
 
+> ⚠️ **Phase 3 시점 — 이후 진화함**: LogFmt 패턴 자체는 유지되며, MSA 분리 후 5 서비스 공통 LogFmt + traceid / spanid 필드 자동 첨부로 확장됐다. 분산 트레이스 + 로그 교차 조회 (Tempo ↔ Loki) 메커니즘은 [trace-propagation](trace-propagation) 참고.
+
 ---
 
 ## 배경

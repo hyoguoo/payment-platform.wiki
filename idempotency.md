@@ -2,6 +2,8 @@
 
 > Phase 4 · 데이터 정합성 심화 및 중복 제어
 
+> ⚠️ **Phase 4 시점 — 이후 진화함**: 본문은 모놀리스 시점 Caffeine 로컬 캐시 기반 멱등성을 다룬다. MSA 분리 후 `IdempotencyStoreRedisAdapter` 로 어댑터 교체되어 Redis 분산 store 로 전환 (`Idempotency-Key` 헤더 기반). 단일 인스턴스 → 다중 인스턴스 멱등 보장. 메시지 dedupe / 멱등 소비 전반은 [message-delivery-and-dedupe](message-delivery-and-dedupe) 참고.
+
 ---
 
 ## 문제 배경
