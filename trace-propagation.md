@@ -4,7 +4,7 @@
 > 이 모든 hop 에서 같은 traceparent 가 메시지 / 로그 / 외부 호출에 동행해야 사고 재구성이 가능하다.
 > 본 문서는 그 전파 경계와 끊기는 회귀를 막는 메커니즘을 다룬다.
 
-<img width="2272" height="910" alt="image" src="https://github.com/user-attachments/assets/0460199f-9af1-4f4b-a3bc-4e8c06146eb8" />
+<img alt="image" src="https://github.com/user-attachments/assets/0460199f-9af1-4f4b-a3bc-4e8c06146eb8" />
 
 ---
 
