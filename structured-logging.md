@@ -2,7 +2,8 @@
 
 > Phase 3 · 운영 가시성 및 안정성
 
-> ⚠️ **Phase 3 시점 — 이후 진화함**: LogFmt 패턴 자체는 유지되며, MSA 분리 후 5 서비스 공통 LogFmt + traceid / spanid 필드 자동 첨부로 확장됐다. 분산 트레이스 + 로그 교차 조회 (Tempo ↔ Loki) 메커니즘은 [trace-propagation](trace-propagation) 참고.
+> ⚠️ **Phase 3 시점 — 이후 변경**
+> LogFmt 패턴 자체는 유지되며, 분산 트레이스 + 로그 교차 조회 (Tempo ↔ Loki) 메커니즘은 [trace-propagation](trace-propagation) 참고.
 
 ---
 
@@ -32,11 +33,11 @@
 
 ```mermaid
 flowchart TD
-    classDef usecase fill: #EBF5FB, color: #21618C, stroke: #3498DB
-    classDef aop fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef event fill: #D5F5E3, color: #0E6251, stroke: #28B463
-    classDef infra fill: #F5F5F5, color: #616161, stroke: #9E9E9E
-    classDef store fill: #FADBD8, color: #7B241C, stroke: #E74C3C
+    classDef usecase fill: #EBF5FB,color: #21618C,stroke: #3498DB
+    classDef aop fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef event fill: #D5F5E3,color: #0E6251,stroke: #28B463
+    classDef infra fill: #F5F5F5,color: #616161,stroke: #9E9E9E
+    classDef store fill: #FADBD8,color: #7B241C,stroke: #E74C3C
     A["PaymentCommandUseCase\n(상태 변경 메서드)"]:::usecase
     B["@PublishDomainEvent AOP\nDomainEventLoggingAspect"]:::aop
     C["PaymentEventPublisher\n(Spring ApplicationEventPublisher)"]:::event
@@ -47,10 +48,10 @@ flowchart TD
     H["Logback\nLogstashTcpSocketAppender"]:::infra
     I["Elasticsearch + Kibana"]:::infra
     A --> B
-    B -->|" proceed() 후\n이벤트 발행 "| C
+    B -->|" 원래 메서드 실행 후\n이벤트 발행 "| C
     C -->|" PaymentStatusChangedEvent\nPaymentCreatedEvent\nPaymentRetryAttemptedEvent "| D
     D --> E --> F
-    A -->|" LogFmt.info() "| G
+    A -->|" 구조화 로그 기록 "| G
     G --> H --> I
 ```
 
@@ -60,8 +61,8 @@ flowchart TD
 
 ### 클래스 구조
 
-`LogFmt`(`core.common.log.LogFmt`)는 `@NoArgsConstructor(access = AccessLevel.PRIVATE)`로 인스턴스화를 방지한 유틸리티 클래스다. SLF4J
-`Logger`를 직접 호출하는 대신 이 클래스의 정적 메서드를 사용하여 로그 포맷을 통일한다.
+`LogFmt`(`core.common.log.LogFmt`)는 `@NoArgsConstructor(access = AccessLevel.PRIVATE)`로 인스턴스화를 방지한 유틸리티 클래스다.
+SLF4J `Logger`를 직접 호출하는 대신 이 클래스의 정적 메서드를 사용하여 로그 포맷을 통일한다.
 
 ### 출력 포맷
 
@@ -85,7 +86,7 @@ flowchart TD
 | `LogFmt.warn`  | 복구 가능한 예외, 예상치 못한 처리 상태 | ExceptionHandler에서 도메인 예외 로깅 |
 | `LogFmt.error` | 인프라 장애, 치명적 오류          | Kafka 발행 실패, 복구 사이클 예외       |
 
-모든 메서드는 두 가지 오버로드를 제공한다.
+모든 메서드는 두 가지 오버로딩을 제공한다.
 
 - **메시지 없음**: `LogFmt.info(log, LogDomain.PAYMENT, EventType.PAYMENT_CHECKOUT_END)`
 - **Supplier 메시지**:
@@ -108,7 +109,7 @@ flowchart TD
 
 ### EventType 열거형
 
-이벤트 종류를 나타내는 열거형(`core.common.log.EventType`)이다. 60개 이상의 항목이 있으며, 주요 항목은 다음과 같다.
+이벤트 종류를 나타내는 열거형(`core.common.log.EventType`)이다.
 
 | 카테고리   | EventType 예시                                                         |
 |--------|----------------------------------------------------------------------|
@@ -137,11 +138,11 @@ flowchart TD
 
 ### action별 이벤트 매핑
 
-| action      | 발행 이벤트                       | 사용 위치                                          |
-|-------------|------------------------------|------------------------------------------------|
-| `"created"` | `PaymentCreatedEvent`        | `PaymentCreateUseCase.createNewPaymentEvent()` |
-| `"changed"` | `PaymentStatusChangedEvent`  | `PaymentCommandUseCase`의 6개 상태 변경 메서드          |
-| `"retry"`   | `PaymentRetryAttemptedEvent` | 재시도 시                                          |
+| action      | 발행 이벤트                       | 사용 위치                                        |
+|-------------|------------------------------|----------------------------------------------|
+| `"created"` | `PaymentCreatedEvent`        | 신규 결제 이벤트 생성 (`PaymentCreateUseCase`)        |
+| `"changed"` | `PaymentStatusChangedEvent`  | 결제 상태 변경 (`PaymentCommandUseCase`의 6개 상태 변경) |
+| `"retry"`   | `PaymentRetryAttemptedEvent` | 재시도 진입 시                                     |
 
 ### @Reason 파라미터 애노테이션
 
@@ -207,7 +208,7 @@ classDiagram
     PaymentHistoryEvent <|-- PaymentStatusChangedEvent
     PaymentHistoryEvent <|-- PaymentRetryAttemptedEvent
     PaymentHistoryEvent ..> PaymentHistoryEventType
-    PaymentHistory ..> PaymentHistoryEvent: from()
+    PaymentHistory ..> PaymentHistoryEvent: 이벤트로부터 생성
 ```
 
 ### 이벤트 리스너와 영속화
@@ -215,12 +216,12 @@ classDiagram
 `PaymentHistoryEventListener`는 `@TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)`로 등록된다.
 즉, 상태 변경과 같은 트랜잭션 내에서 이력이 함께 저장되며, 트랜잭션이 롤백되면 이력도 함께 롤백된다.
 
-| 구성 요소                         | 역할                                            |
-|-------------------------------|-----------------------------------------------|
-| `PaymentHistoryEventListener` | `@TransactionalEventListener` 수신, 최우선 순위 실행   |
-| `PaymentHistoryServiceImpl`   | 이벤트를 받아 `PaymentHistoryUseCase`에 위임           |
-| `PaymentHistoryUseCase`       | `PaymentHistory.from(event)`으로 도메인 객체 생성 후 저장 |
-| `PaymentHistory`              | 상태 전환 이력 도메인 엔티티                              |
+| 구성 요소                         | 역할                                          |
+|-------------------------------|---------------------------------------------|
+| `PaymentHistoryEventListener` | `@TransactionalEventListener` 수신, 최우선 순위 실행 |
+| `PaymentHistoryServiceImpl`   | 이벤트를 받아 `PaymentHistoryUseCase`에 위임         |
+| `PaymentHistoryUseCase`       | 이벤트로부터 `PaymentHistory` 도메인 객체를 생성하고 저장     |
+| `PaymentHistory`              | 상태 전환 이력 도메인 엔티티                            |
 
 ---
 
@@ -231,9 +232,9 @@ classDiagram
 `TraceIdFilter`(`core.common.filter.TraceIdFilter`)는 `OncePerRequestFilter`를 상속하며, 모든 HTTP 요청에 대해 추적 ID를 생성/전파한다.
 
 1. 요청 헤더에 `traceId`가 있으면 해당 값을 사용
-2. 없으면 `UUIDProvider.generateShortUUID()`로 새로 생성
-3. `MDC.put("traceId", traceId)`로 SLF4J MDC에 저장
-4. 요청 처리 완료 후 `MDC.remove("traceId")`로 정리
+2. 없으면 `UUIDProvider`가 짧은 UUID를 새로 발급
+3. SLF4J MDC에 `traceId` 키로 저장 (`MDC.put`)
+4. 요청 처리 완료 후 MDC에서 제거 (`MDC.remove`)
 
 ### logback-spring.xml의 traceId 출력
 
@@ -293,24 +294,8 @@ MDC에 `traceId`가 없으면 `N/A`로 대체된다. 이 패턴 덕분에 하나
 | `keepAliveDuration` | `5 minutes`                  | TCP 연결 유지 주기               |
 | `reconnectionDelay` | `10 seconds`                 | 연결 끊김 시 재연결 대기             |
 
-`includeMdc`가 `true`이므로 `TraceIdFilter`에서 설정한 `traceId`가 JSON 필드로 자동 포함된다. Elasticsearch에서 `traceId` 필드로 직접 검색/필터링이
-가능하다.
-
-### 프로파일별 로거 구성
-
-| 프로파일      | Appender           | 애플리케이션 로그 레벨 | Hibernate SQL |
-|-----------|--------------------|--------------|---------------|
-| `default` | CONSOLE            | INFO         | -             |
-| `test`    | CONSOLE            | DEBUG        | DEBUG         |
-| `docker`  | CONSOLE + LOGSTASH | INFO         | WARN          |
-
----
-
-## 운영 연동
-
-ELK 스택(Elasticsearch + Logstash + Kibana)과 연동하여 구조화된 로그를 인덱싱/시각화한다.
-
-![Kibana 로그 대시보드](https://github.com/user-attachments/assets/92aee152-fa7a-4570-b1d7-ad3191e9a121)
+`includeMdc`가 `true`이므로 `TraceIdFilter`에서 설정한 `traceId`가 JSON 필드로 자동 포함된다.
+Elasticsearch에서 `traceId` 필드로 직접 검색/필터링이 가능하다.
 
 ---
 

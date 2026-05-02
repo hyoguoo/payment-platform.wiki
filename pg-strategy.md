@@ -2,7 +2,9 @@
 
 > ETC · 설계 유연성
 
-> ⚠️ **모놀리스 시점 — 이후 진화함**: 본문에 등장하는 `PaymentGatewayPort` / `PaymentGatewayFactory` / `InternalReceiver` 도식은 모놀리스 시점 구조다. MSA 분리 후 `InternalReceiver` 폐기, pg-service 가 `PgConfirmStrategySelector` + `TossPaymentGatewayStrategy` / `NicepayPaymentGatewayStrategy` 로 재구성됐다. 호출 경계도 in-process → Kafka 양방향 confirm 으로 이동. 현재 시스템은 [architecture](architecture) / [event-driven-choreography](event-driven-choreography) 참고.
+> ⚠️ **모놀리스 시점 — 이후 변화**: 본문에 등장하는 도식은 모놀리스 시점 구조다.  
+> 호출 경계도 in-process → Kafka 양방향 confirm 으로 이동.  
+> 현재 시스템은 [architecture](architecture) / [event-driven-choreography](event-driven-choreography) 참고.
 
 ---
 
@@ -69,14 +71,14 @@ graph TB
     NicepayReceiver -->|위임| NicepayService
     TossService -->|HTTP| TossAPI
     NicepayService -->|HTTP| NicepayAPI
-    style Port fill: #e1f5ff, color: #000
-    style Strategy fill: #e1f5ff, color: #000
-    style Adapter fill: #fff4e1, color: #000
-    style Factory fill: #fff4e1, color: #000
-    style Toss fill: #e8f5e9, color: #000
-    style Nicepay fill: #e8f5e9, color: #000
-    style TossReceiver fill: #fce4ec, color: #000
-    style NicepayReceiver fill: #fce4ec, color: #000
+    style Port fill: #e1f5ff,color: #000
+    style Strategy fill: #e1f5ff,color: #000
+    style Adapter fill: #fff4e1,color: #000
+    style Factory fill: #fff4e1,color: #000
+    style Toss fill: #e8f5e9,color: #000
+    style Nicepay fill: #e8f5e9,color: #000
+    style TossReceiver fill: #fce4ec,color: #000
+    style NicepayReceiver fill: #fce4ec,color: #000
 ```
 
 ---
@@ -107,9 +109,9 @@ flowchart TD
     K -->|재시도 불가| N
 ```
 
-`InternalPaymentGatewayAdapter`는 confirm/cancel 시 요청의 `gatewayType`으로, getStatus 시 `PaymentEvent`에 저장된 `gatewayType`으로
-전략을 선택한다.
-기존 레코드(gatewayType이 null)는 `resolveGatewayType()`에서 `properties.getType()` 기본값으로 폴백한다.
+`InternalPaymentGatewayAdapter`는 confirm/cancel 시 요청의 `gatewayType`으로,
+getStatus 시 `PaymentEvent`에 저장된 `gatewayType`으로 전략을 선택한다.
+기존 레코드(gatewayType이 null)는 게이트웨이 타입 해석 시점에 설정 파일의 기본값으로 폴백한다.
 
 ---
 
@@ -126,21 +128,21 @@ sequenceDiagram
     participant GWService as TossApiCallUseCase
     participant API as Toss Payments API
     UC ->> Port: confirm(request)
-    Note over UC, Port: Application Layer 경계
+    Note over UC,Port: Application Layer 경계
     Port ->> Adapter: confirm(request)
-    Adapter ->> Adapter: resolveGatewayType(request.gatewayType)
+    Adapter ->> Adapter: 게이트웨이 타입 해석
     Adapter ->> Factory: getStrategy(TOSS)
     Factory -->> Adapter: TossPaymentGatewayStrategy
     Adapter ->> Strategy: confirm(request)
     Strategy ->> Strategy: TossConfirmGatewayCommand 생성<br/>(idempotencyKey 포함)
-    Note over Strategy, Receiver: Bounded Context 경계
+    Note over Strategy,Receiver: Bounded Context 경계
     Strategy ->> Receiver: confirmPayment(TossConfirmRequest)
     Receiver ->> GWService: confirmPayment(command, idempotencyKey)
     GWService ->> API: POST /v1/payments/confirm
     API -->> GWService: TossPaymentInfo
     GWService -->> Receiver: TossPaymentInfo
     Receiver -->> Strategy: TossPaymentResponse
-    Strategy ->> Strategy: convertToPaymentConfirmResult()
+    Strategy ->> Strategy: PaymentConfirmResult로 변환
     Strategy -->> Adapter: PaymentConfirmResult
 ```
 
@@ -158,12 +160,12 @@ sequenceDiagram
     participant API as NicePay API
     UC ->> Port: confirm(request)
     Port ->> Adapter: confirm(request)
-    Adapter ->> Adapter: resolveGatewayType(request.gatewayType)
+    Adapter ->> Adapter: 게이트웨이 타입 해석
     Adapter ->> Factory: getStrategy(NICEPAY)
     Factory -->> Adapter: NicepayPaymentGatewayStrategy
     Adapter ->> Strategy: confirm(request)
     Strategy ->> Strategy: NicepayConfirmGatewayCommand 생성
-    Note over Strategy, Receiver: Bounded Context 경계
+    Note over Strategy,Receiver: Bounded Context 경계
     Strategy ->> Receiver: confirmPayment(NicepayConfirmRequest)
     Receiver ->> GWService: confirmPayment(command)
     GWService ->> API: POST /v1/payments/{tid}
@@ -179,7 +181,7 @@ sequenceDiagram
         GWService -->> Receiver: NicepayPaymentInfo (보상 성공)
     end
     Receiver -->> Strategy: NicepayPaymentResponse
-    Strategy ->> Strategy: convertToPaymentConfirmResult()
+    Strategy ->> Strategy: PaymentConfirmResult로 변환
     Strategy -->> Adapter: PaymentConfirmResult
 ```
 
@@ -258,7 +260,7 @@ public class PaymentGatewayFactory {
 ```
 
 `InternalPaymentGatewayAdapter`는 매 호출 시 요청의 `gatewayType`으로 전략을 선택한다.
-기존 레코드(gatewayType이 null)는 `resolveGatewayType()`에서 `properties.getType()` 기본값으로 폴백한다.
+기존 레코드(gatewayType이 null)는 게이트웨이 타입 해석 시점에 설정 파일의 기본값으로 폴백한다.
 
 ```java
 // InternalPaymentGatewayAdapter.java (발췌)
@@ -269,6 +271,15 @@ private PaymentGatewayType resolveGatewayType(PaymentGatewayType gatewayType) {
 
 이 구조의 핵심은 새 전략을 추가할 때 Factory 코드를 수정할 필요가 없다는 점이다.
 `PaymentGatewayStrategy`를 구현한 새 `@Component`를 등록하면, Spring이 자동으로 `strategies` 리스트에 포함시킨다.
+
+### Factory + Registry 이중 역할
+
+`PaymentGatewayFactory`는 GoF Factory와 Strategy Registry의 두 책임을 겸한다.
+
+- **Registry 역할**: Spring DI가 전략으로 등록된 모든 빈을 `List<PaymentGatewayStrategy>` 로 자동 수집
+- **Factory 역할**: `getStrategy(type)` 호출 시 `supports(type)` 으로 매칭되는 전략을 선택해 반환
+
+수동 레지스트리(`Map<Type, Strategy>` 직접 관리) 대신 DI 컨테이너를 레지스트리로 활용한 결과, 새 전략 추가 시 Factory도 Registry도 손대지 않고 빈 등록만으로 끝난다.
 
 ---
 

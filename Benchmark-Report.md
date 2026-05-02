@@ -85,7 +85,7 @@ sequenceDiagram
 
 ---
 
-### Async — confirm() 경로 (공통)
+### Async — 결제 승인 진입 경로 (공통)
 
 ```mermaid
 sequenceDiagram
@@ -114,13 +114,13 @@ sequenceDiagram
     participant DB
     participant TossAPI
     Note over ImmediateWorker: Primary Path — 채널 수신 즉시 처리 (VT)
-    Channel ->> ImmediateWorker: take() — orderId 수신
-    ImmediateWorker ->> DB: claimToInFlight
+    Channel ->> ImmediateWorker: 채널에서 orderId 수신
+    ImmediateWorker ->> DB: IN_FLIGHT 선점
     ImmediateWorker ->> TossAPI: POST /confirm
     ImmediateWorker ->> DB: PaymentEvent: DONE, PaymentOutbox: DONE
     Note over OutboxWorker: Fallback Path — 주기적 폴링
-    OutboxWorker ->> DB: findPendingBatch
-    OutboxWorker ->> DB: claimToInFlight
+    OutboxWorker ->> DB: PENDING 배치 조회
+    OutboxWorker ->> DB: IN_FLIGHT 선점
     OutboxWorker ->> TossAPI: POST /confirm
     OutboxWorker ->> DB: PaymentEvent: DONE, PaymentOutbox: DONE
 ```
@@ -182,11 +182,11 @@ async-high: 50 VU /   150ms ≈ 333 TPS  (202 즉시 반환)
 
 ```mermaid
 graph TD
-    A["confirm\n(202 즉시 반환이므로 매우 빠름)"]
+    A["결제 승인 요청\n(202 즉시 반환이므로 매우 빠름)"]
     A --> B["ImmediateEventHandler 동시 실행\n(각각 Toss API 800~1,500ms 소요)"]
-    B --> C["각 핸들러: claimToInFlight + markDone\n= DB 커넥션 점유"]
+    B --> C["각 핸들러: IN_FLIGHT 선점 + DONE 마킹\n= DB 커넥션 점유"]
     C --> D["HikariCP 30개 한계 도달"]
-    D --> E["신규 confirm()도 DB 커넥션 대기\n→ HikariCP timeout"]
+    D --> E["신규 결제 승인 요청도 DB 커넥션 대기\n→ HikariCP timeout"]
     E --> F["에러율 80%, TPS≈0"]
 ```
 

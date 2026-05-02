@@ -2,7 +2,11 @@
 
 > Phase 2 · 결합도 해소 및 자가 복구력
 
-> ⚠️ **Phase 2 시점 — 이후 진화함**: 이 문서는 Phase 2에서 최초 도입한 복구 모델을 다룬다. Phase 5 (RecoveryDecision + FCG 도입) → Phase 6 (MSA 분리 + 두 layer 재시도 정책 비대칭) 으로 전면 진화. `UNKNOWN` → `RETRYING`, 하드코딩 재시도 한도 → `RetryPolicy` 도메인 객체, 고정 폴링 → FIXED/EXPONENTIAL 백오프로 대체. payment-service 는 Kafka publish 실패에, pg-service 는 vendor 호출 실패에 각자 다른 정책 적용. 현재 시스템 토폴로지는 [architecture](architecture), 메시지 멱등 / DLQ 는 [message-delivery-and-dedupe](message-delivery-and-dedupe) 참고.
+> ⚠️ **Phase 2 시점 — 이후 변경**: 이 문서는 Phase 2에서 최초 도입한 복구 모델을 다룬다.  
+> Phase 5 (RecoveryDecision + FCG 도입) → Phase 6 (MSA 분리 + 두 layer 재시도 정책 비대칭) 으로 전면 진화.  
+> `UNKNOWN` → `RETRYING`, 하드코딩 재시도 한도 → `RetryPolicy` 도메인 객체, 고정 폴링 → FIXED/EXPONENTIAL 백오프로 대체.  
+> payment-service 는 Kafka publish 실패에, pg-service 는 vendor 호출 실패에 각자 다른 정책 적용.  
+> 메시지 멱등 / DLQ 는 [message-delivery-and-dedupe](message-delivery-and-dedupe) 참고.
 
 ---
 
@@ -22,11 +26,11 @@ PG API 호출이 외부 장애(타임아웃, 네트워크 단절 등)로 실패�
 
 ```mermaid
 stateDiagram-v2
-    classDef ready fill: #D6EAF8, color: #1B4F72, stroke: #2E86C1
-    classDef inprogress fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef unknown fill: #FEF5E7, color: #7E5109, stroke: #F39C12
-    classDef done fill: #D5F5E3, color: #0E6251, stroke: #28B463
-    classDef failed fill: #FADBD8, color: #7B241C, stroke: #E74C3C
+    classDef ready fill: #D6EAF8,color: #1B4F72,stroke: #2E86C1
+    classDef inprogress fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef unknown fill: #FEF5E7,color: #7E5109,stroke: #F39C12
+    classDef done fill: #D5F5E3,color: #0E6251,stroke: #28B463
+    classDef failed fill: #FADBD8,color: #7B241C,stroke: #E74C3C
     [*] --> READY: checkout 완료
     READY --> IN_PROGRESS: PG 승인 요청
     IN_PROGRESS --> DONE: 승인 성공
@@ -76,7 +80,7 @@ flowchart TD
     CHECK_SUCCESS{성공 여부}
     CHECK_RETRY{재시도 가능\n오류 여부}
     DONE[DONE 완료 처리]:::green
-    FAILED[FAILED 실패 처리\n+ 보상 트랜잭션 실행]:::red
+    FAILED[FAILED 실패 처리\n+ 보상 TX 실행]:::red
     UNKNOWN["UNKNOWN 상태 유지\n다음 사이클 대기"]:::yellow
     START --> FETCH
     DB -. " UNKNOWN 상태 조회 " .-> FETCH
@@ -90,9 +94,9 @@ flowchart TD
     CHECK_RETRY -- " No (Non-Retryable) " --> FAILED
     CHECK_RETRY -- " Yes (Retryable) " --> UNKNOWN
     UNKNOWN --> DB
-    classDef green fill: #D5E8D4, stroke: #82B366, color: #000
-    classDef red fill: #F8CECC, stroke: #B85450, color: #000
-    classDef yellow fill: #FFF2CC, stroke: #D6B656, color: #000
+    classDef green fill: #D5E8D4,stroke: #82B366,color: #000
+    classDef red fill: #F8CECC,stroke: #B85450,color: #000
+    classDef yellow fill: #FFF2CC,stroke: #D6B656,color: #000
 ```
 
 ### 재시도 한도(5회) 설정 이유
@@ -123,7 +127,7 @@ Phase 2 복구 모델은 다음 한계를 가지고 있었으며, Phase 5에서 
 ## 관련 위키
 
 - [결제 상태 관리](state-management) — Phase 5 이후 상태 머신, RecoveryDecision, 재고 복구 가드
-- [보상 트랜잭션](compensation-tx) — 실패 시 재고 복원 로직
+- [보상 TX](compensation-tx) — 실패 시 재고 복구 로직
 - [트랜잭션 범위 최소화](tx-scope) — TX 분리로 보상 TX가 필요해진 배경
 
 ---

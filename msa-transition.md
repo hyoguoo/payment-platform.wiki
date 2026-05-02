@@ -1,6 +1,6 @@
 # 모놀리스에서 4서비스 MSA로
 
-> 결제 도메인을 단일 모놀리스에서 4개 비즈니스 서비스 + Eureka + Gateway 로 분해한 작업의 결정 사항을 정리한다.
+> 결제 도메인을 단일 모놀리스에서 4개 비즈니스 서비스 + Eureka + Gateway 로 분해한 작업의 결정 사항을 정리한다.  
 > 분해 기준 / 토폴로지 / 서비스 간 통신 / 분리 비용을 다룬다.
 
 ---
@@ -151,7 +151,7 @@ flowchart LR
 ### 분리 비용
 
 - 한 트랜잭션이 두 도메인의 데이터를 같이 수정할 수 없음
-- "결제 확정과 동시에 재고 확정" 같은 흐름은 단일 TX 가 아니라 **Outbox 패턴**(트랜잭션 커밋과 메시지 발행을 한 RDB 안에서 묶고, 워커가 발행을 보장하는 패턴) + Kafka 메시지로 구현
+- "결제 확정과 동시에 재고 확정" 같은 흐름은 단일 TX 가 아니라 **Outbox 패턴**(트랜잭션 커밋과 메시지 발행을 한 RDB 안에서 묶고, Worker가 발행을 보장하는 패턴) + Kafka 메시지로 구현
 - 보고용 join 이 필요한 경우 별도 read model / 데이터 파이프라인 필요 (현 프로젝트 비범위)
 
 ### Flyway 운영
@@ -292,7 +292,7 @@ Prometheus metrics(`http_server_requests_seconds_count{uri="/api/v1/products/{id
 
 새로 만든 자산 중 다음은 본 문서 범위를 넘어 후속 위키에서 자세히 다룬다.
 
-- Outbox 상세 (payment / pg / stock 세 모델의 상태머신과 워커)
+- Outbox 상세 (payment / pg / stock 세 모델의 상태머신과 Worker)
     - → [outbox-pattern](outbox-pattern)
 - Dedupe 저장소 결정 룰 (왜 세 서비스가 다른 저장소를 쓰는가)
     - → [message-delivery-and-dedupe](message-delivery-and-dedupe) "소비 측 멱등" 섹션
@@ -306,6 +306,6 @@ Prometheus metrics(`http_server_requests_seconds_count{uri="/api/v1/products/{id
 분리 결과로 도입된 메시징 인프라는 후속 위키를 참조한다.
 
 - [event-driven-choreography](event-driven-choreography) — 토픽 카탈로그와 3자(payment / pg / product) 시퀀스
-- [outbox-pattern](outbox-pattern) — payment / pg / stock 세 모델의 상태머신과 발행 보장 워커
+- [outbox-pattern](outbox-pattern) — payment / pg / stock 세 모델의 상태머신과 발행 보장 Worker
 - [message-delivery-and-dedupe](message-delivery-and-dedupe) — at-least-once + two-phase lease 멱등 소비 + DLQ
 - [trace-propagation](trace-propagation) — OTel + Kafka 헤더 + 가상 스레드 컨텍스트 전파

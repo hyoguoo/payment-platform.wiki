@@ -2,7 +2,9 @@
 
 > Phase 3 · 운영 가시성 및 안정성
 
-> ⚠️ **Phase 3 시점 — 이후 진화함**: Micrometer + Prometheus 패턴은 유지되며, MSA 분리 후 패키지가 모놀리스 `core.common.metrics` → 서비스별 `core/metrics` 로 분산됐다. 추가로 분산 트레이스 (Tempo) + 로그 (Loki) 통합으로 확장됐다. 현재 시스템은 [architecture](architecture) 참고.
+> ⚠️ **Phase 3 시점 — 이후 변화**: Micrometer + Prometheus 패턴은 유지되며,  
+> MSA 분리 후 패키지가 모놀리스 `core.common.metrics` → 서비스별 `core/metrics` 로 분산됐다.  
+> 추가로 분산 트레이스 (Tempo) + 로그 (Loki) 통합으로 확장됐다. 현재 시스템은 [architecture](architecture) 참고.
 
 ---
 
@@ -44,16 +46,16 @@ JPA 엔티티(`PaymentHistoryEntity`)는 `BaseEntity`를 상속하여 `createdAt
 
 ```mermaid
 flowchart LR
-    classDef domain fill: #EBF5FB, color: #21618C, stroke: #3498DB
-    classDef event fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef listener fill: #D5F5E3, color: #0E6251, stroke: #28B463
-    classDef infra fill: #F5F5F5, color: #616161, stroke: #9E9E9E
+    classDef domain fill: #EBF5FB,color: #21618C,stroke: #3498DB
+    classDef event fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef listener fill: #D5F5E3,color: #0E6251,stroke: #28B463
+    classDef infra fill: #F5F5F5,color: #616161,stroke: #9E9E9E
     A["PaymentTransactionCoordinator\n상태 전환 수행"]:::domain
-    B["PaymentEventPublisher\npublishStatusChange()"]:::domain
-    C["ApplicationEventPublisher\npublishEvent()"]:::event
+    B["PaymentEventPublisher\n상태 변경 이벤트 발행"]:::domain
+    C["ApplicationEventPublisher\nSpring 이벤트 디스패치"]:::event
     D["PaymentHistoryEventListener\n@TransactionalEventListener\nBEFORE_COMMIT"]:::listener
-    E["PaymentHistoryServiceImpl\nrecordPaymentHistory()"]:::listener
-    F["PaymentHistoryUseCase\nsavePaymentHistory()"]:::listener
+    E["PaymentHistoryServiceImpl\n이력 기록 위임"]:::listener
+    F["PaymentHistoryUseCase\n이력 저장"]:::listener
     G["PaymentHistoryRepository\nJPA INSERT"]:::infra
     A --> B --> C --> D --> E --> F --> G
 ```
@@ -82,7 +84,8 @@ Micrometer를 통해 결제 도메인에 특화된 지표를 수집한다. 모�
 `PaymentStateMetrics`는 `@Scheduled`로 주기적(기본 10초)으로 DB를 폴링하여 `PaymentEventStatus`별 건수를 Gauge로 갱신한다.
 `@PostConstruct`에서 모든 상태에 대해 Gauge를 사전 등록하고, `ConcurrentHashMap<PaymentEventStatus, AtomicLong>`으로 값을 관리한다.
 
-폴링 쿼리는 `status` 컬럼의 인덱스를 활용한 `COUNT ... GROUP BY status` 단일 쿼리로 실행되며, 10초 주기의 경량 집계이므로 일반적인 트래픽 수준에서 DB 부하는 무시할 수 있다. 대규모 트래픽 환경에서는 읽기 전용 레플리카로 폴링 대상을 분리하거나, 폴링 주기를 조정하여 부하를 제어할 수 있다.
+폴링 쿼리는 `status` 컬럼의 인덱스를 활용한 `COUNT ... GROUP BY status` 단일 쿼리로 실행되며, 10초 주기의 경량 집계이므로 일반적인 트래픽 수준에서 DB 부하는 문제가 없다 판단했다.
+대규모 트래픽 환경에서는 읽기 전용 레플리카로 폴링 대상을 분리하거나, 폴링 주기를 조정하여 부하를 제어할 수 있다.
 
 ### PaymentTransitionMetrics — 상태 전환 추적
 
@@ -94,7 +97,7 @@ Micrometer를 통해 결제 도메인에 특화된 지표를 수집한다. 모�
 1. 메서드 실행 전 `PaymentEvent`에서 `fromStatus`와 `lastStatusChangedAt` 추출
 2. 메서드 실행 후 결과에서 `toStatus` 추출
 3. `trigger`가 `"auto"`면 콜 스택에서 `PaymentConfirmService`/`PaymentRecoverService`/`PaymentExpirationService` 중 트리거 유형 자동 감지
-4. `Duration`을 계산하여 `recordTransition()` 호출
+4. `Duration`을 계산하여 전환 메트릭 기록 호출
 
 ### PaymentHealthMetrics — 이상 징후 감지
 
@@ -123,9 +126,9 @@ HTTP 2xx 응답률만으로는 비동기 결제 플로우의 실제 성공 여�
 
 ```mermaid
 flowchart TD
-    classDef http fill: #D5F5E3, color: #0E6251, stroke: #28B463
-    classDef blind fill: #FADBD8, color: #7B241C, stroke: #E74C3C
-    classDef metric fill: #EBF5FB, color: #21618C, stroke: #3498DB
+    classDef http fill: #D5F5E3,color: #0E6251,stroke: #28B463
+    classDef blind fill: #FADBD8,color: #7B241C,stroke: #E74C3C
+    classDef metric fill: #EBF5FB,color: #21618C,stroke: #3498DB
     A["클라이언트 confirm 요청"] --> B["API 서버\n202 Accepted 응답"]:::http
     B --> C["HTTP 모니터링\n2xx 성공으로 집계"]:::http
     B --> D["비동기 Outbox 처리 시작"]
@@ -159,7 +162,10 @@ flowchart TD
 
 이벤트 상세 페이지에서는 결제 정보, 주문 상세, 상태 전환 타임라인를 함께 조회하여 한 화면에서 결제 건의 전체 생명주기를 확인할 수 있다.
 
-![어드민 페이지 및 Grafana 대시보드](https://github.com/user-attachments/assets/0bf123ea-0b32-4a89-8368-34734e40c8b6)
+![Grafana 대시보드](https://github.com/user-attachments/assets/0bf123ea-0b32-4a89-8368-34734e40c8b6)
+
+![어드민 페이지](https://github.com/user-attachments/assets/92aee152-fa7a-4570-b1d7-ad3191e9a121)
+
 
 ---
 

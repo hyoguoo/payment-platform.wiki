@@ -2,7 +2,10 @@
 
 > Phase 2 · 결합도 해소 및 자가 복구력
 
-> ⚠️ **Phase 2 시점 — 이후 진화함**: 이 문서는 Phase 2에서 트랜잭션 분리의 동기와 결과를 다룬다. Phase 5 (비동기 Outbox) → Phase 6 (MSA + Kafka 양방향) 으로 전면 진화했다. 현재 시스템에서는 HTTP 스레드가 PG API를 직접 호출하지 않으며, payment-service 의 Outbox 가 Kafka 토픽으로 발행 / pg-service 가 외부 PG 호출을 격리 처리한다. Outbox 3 모델은 [outbox-pattern](outbox-pattern), 토폴로지는 [architecture](architecture) 참고.
+> ⚠️ **Phase 2 시점 — 이후 변경**: 이 문서는 Phase 2에서 트랜잭션 분리의 동기와 결과를 다룬다.  
+> Phase 5 (비동기 Outbox) → Phase 6 (MSA + Kafka 양방향) 으로 전면 진화했다.  
+> 현재 시스템에서는 HTTP 스레드가 PG API를 직접 호출하지 않으며, payment-service 의 Outbox 가 Kafka 토픽으로 발행 / pg-service 가 외부 PG 호출을 격리 처리한다.  
+> Outbox 3 모델은 [outbox-pattern](outbox-pattern), 토폴로지는 [architecture](architecture) 참고.
 
 ---
 
@@ -25,13 +28,13 @@ sequenceDiagram
     activate Server
 
     rect rgb(255, 235, 235)
-        Note over Server, DB: TX START — 커넥션 점유 시작
+        Note over Server,DB: TX START — 커넥션 점유 시작
         Server ->> DB: 재고 감소 (DB write)
         Server ->> DB: PaymentEvent 상태 변경 (DB write)
         Server ->> PG: POST /confirm (100ms ~ 3,500ms 블로킹)
         PG -->> Server: 응답
         Server ->> DB: 결과 반영 (DB write)
-        Note over Server, DB: TX COMMIT — 커넥션 반납
+        Note over Server,DB: TX COMMIT — 커넥션 반납
     end
 
     Server -->> Client: 200 OK
@@ -64,20 +67,20 @@ sequenceDiagram
     Client ->> Server: POST /confirm
 
     rect rgb(232, 245, 233)
-        Note over Server, DB: TX1 — 짧은 DB 작업만
+        Note over Server,DB: TX1 — 짧은 DB 작업만
         Server ->> DB: 재고 감소
         Server ->> DB: PaymentEvent READY → IN_PROGRESS
-        Note over Server, DB: TX1 COMMIT — 커넥션 즉시 반납
+        Note over Server,DB: TX1 COMMIT — 커넥션 즉시 반납
     end
 
-    Note over Server, PG: 트랜잭션 없음 — 커넥션 미점유
+    Note over Server,PG: 트랜잭션 없음 — 커넥션 미점유
     Server ->> PG: POST /confirm (100ms ~ 3,500ms)
     PG -->> Server: 응답
 
     rect rgb(232, 245, 233)
-        Note over Server, DB: TX2 — 짧은 DB 작업만
+        Note over Server,DB: TX2 — 짧은 DB 작업만
         Server ->> DB: 결과 반영
-        Note over Server, DB: TX2 COMMIT
+        Note over Server,DB: TX2 COMMIT
     end
 
     Server -->> Client: 200 OK
@@ -99,16 +102,16 @@ PG API 평균 응답 시간을 2,750ms로 가정하면:
 
 ---
 
-## 보상 트랜잭션의 필요성
+## 보상 TX의 필요성
 
 트랜잭션 분리의 대가로, TX1 커밋 이후 PG API 호출이 실패하면 이미 감소된 재고를 되돌릴 수 없는 문제가 발생한다.
 
 ```mermaid
 flowchart TD
-    classDef success fill: #D5F5E3, color: #0E6251, stroke: #28B463
-    classDef danger fill: #FADBD8, color: #7B241C, stroke: #E74C3C
-    classDef warning fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef action fill: #EBF5FB, color: #21618C, stroke: #3498DB
+    classDef success fill: #D5F5E3,color: #0E6251,stroke: #28B463
+    classDef danger fill: #FADBD8,color: #7B241C,stroke: #E74C3C
+    classDef warning fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef action fill: #EBF5FB,color: #21618C,stroke: #3498DB
     A["TX1 커밋\n재고 감소 완료"]:::success
     A --> B["PG API 호출"]:::action
     B -->|성공| C["TX2: 결과 반영\n정상 종료"]:::success
@@ -124,8 +127,8 @@ flowchart TD
 | 서버 크래시 (PG 호출 전) | TX ROLLBACK — 자동 복구 | TX1 이미 커밋됨 — **복구 필요**    |
 | 커넥션 점유           | 전체 시간               | DB 작업 시간만                 |
 
-외부 호출을 트랜잭션 밖으로 분리하는 대가로, 실패 시 TX1을 되돌리는 보상 트랜잭션이 필요해진다.
-보상 트랜잭션의 구체적 설계와 이중 장애 대응은 [보상 TX 실패 대응](compensation-tx) 참고.
+외부 호출을 트랜잭션 밖으로 분리하는 대가로, 실패 시 TX1을 되돌리는 보상 TX가 필요해진다.
+보상 TX의 구체적 설계와 이중 장애 대응은 [보상 TX 실패 대응](compensation-tx) 참고.
 
 ---
 
@@ -147,7 +150,7 @@ flowchart TD
 
 ## 관련 문서
 
-- [보상 TX 실패 대응](compensation-tx) — TX 분리로 필요해진 보상 트랜잭션과 이중 장애 대응
+- [보상 TX 실패 대응](compensation-tx) — TX 분리로 필요해진 보상 TX와 이중 장애 대응
 - [비동기 Outbox 아키텍처](async-outbox) — Phase 5에서 TX 분리를 기반으로 한 비동기 처리 구조
 - [재시도 복구 로직](retry-recovery) — PG API 실패 시 재시도 모델
 

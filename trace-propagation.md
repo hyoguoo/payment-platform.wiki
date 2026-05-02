@@ -20,7 +20,7 @@
 | Observation  |          Spring Framework 6 의 관측성 추상화 — Micrometer Tracing 이 OTel 로 export           |
 |     MDC      | Mapped Diagnostic Context — SLF4J 가 발급한 `ThreadLocal` 객체에 담긴 로그 필드 map (`traceid` 등) |
 |    LogFmt    |             `key=value` 형식 로그 직렬화 표준. 본 프로젝트는 traceid / spanid 가 자동 첨부됨              |
-|  가상 스레드(VT)  |                    Java 21 의 경량 스레드. 본 프로젝트는 외부 IO 대기가 많은 워커에 사용                     |
+|  가상 스레드(VT)  |                  Java 21 의 경량 스레드. 본 프로젝트는 외부 IO 대기가 많은 Worker에 사용                   |
 | ThreadLocal  |                  스레드마다 독립된 저장소. MDC / OTel Context 가 ThreadLocal 기반                  |
 
 ---
@@ -70,12 +70,12 @@ flowchart LR
         MD1["MDC entry<br/>traceid: abc..."]
     end
 
-    subgraph Th2["가상 스레드 워커"]
+    subgraph Th2["가상 스레드 Worker"]
         OT2["OTel Context entry<br/>비어있음 → 명시 복원"]
         MD2["MDC entry<br/>비어있음 → 명시 복원"]
     end
 
-    Th1 -->|OutboxJob 에 두 컨텍스트 동봉<br/>워커가 자기 스레드에 set 후 자동 원복| Th2
+    Th1 -->|OutboxJob 에 두 컨텍스트 동봉<br/>Worker가 자기 스레드에 set 후 자동 원복| Th2
 ```
 
 |    entry     |                      무엇을 담는가                      |                누가 사용하는가                |                  어디로 흘러가는가                  |
@@ -166,7 +166,7 @@ public final class ContextAwareVirtualThreadExecutors {
 |                위치                 |                                                          사용 목적                                                          |
 |:---------------------------------:|:-----------------------------------------------------------------------------------------------------------------------:|
 | `AsyncConfig.outboxRelayExecutor` | `@Async("outboxRelayExecutor")` 가 사용하는 VT executor — `OutboxImmediateEventHandler` / `StockOutboxImmediateEventHandler` |
-|       `OutboxWorker` 병렬 처리        |                                                 폴링 폴백 워커가 배치 처리 시 직접 사용                                                 |
+|       `OutboxWorker` 병렬 처리        |                                               폴링 폴백 Worker가 배치 처리 시 직접 사용                                               |
 |     `StockOutboxWorker` 병렬 처리     |                                                          동일 패턴                                                          |
 
 ThreadLocal 두 곳을 모두 챙겨야 traceparent 가 끊기지 않는다.
@@ -191,7 +191,7 @@ OTel Context 같이 라이브러리 측이 자기 `ThreadLocalAccessor` 를 자�
 MDC 는 SLF4J 의 ThreadLocal 이라 Micrometer 가 기본적으로 알지 못한다.
 
 이 등록 한 줄이 빠지면 `captureAll()` 결과에 MDC 가 포함되지 않는다.
-워커 스레드가 `setThreadLocals()` 로 복원해도 `traceid` / `spanid` 같은 로그 필드가 비어있는 상태로 시작한다.
+Worker 스레드가 `setThreadLocals()` 로 복원해도 `traceid` / `spanid` 같은 로그 필드가 비어있는 상태로 시작한다.
 
 - OTel Context 는 별도로 등록되어 있어 정상 전파 → Tempo 트레이스에는 traceparent 가 정확히 동행
 - MDC 는 비어있음 → Loki 로그에는 `traceid` 필드 공백
@@ -204,16 +204,16 @@ MDC 는 SLF4J 의 ThreadLocal 이라 Micrometer 가 기본적으로 알지 못�
 ## In-memory channel 경계 — 명시적 캡처 / 복원
 
 trace 식별자는 현재 스레드의 ThreadLocal 에 살아 있어, 처리가 다른 스레드로 넘어가면 자동으로 따라가지 않는다.
-pg-service 의 outbox 즉시 발행이 이 상황으로, Kafka consumer 스레드가 in-memory channel 에 작업을 넣으면 별도 VT 워커가 꺼내 발행하는 구조다.
+pg-service 의 outbox 즉시 발행이 이 상황으로, Kafka consumer 스레드가 in-memory channel 에 작업을 넣으면 별도 VT Worker가 꺼내 발행하는 구조다.
 
-워커는 빈 ThreadLocal 로 시작하므로 그대로 발행하면 새 traceId 가 부여되어 `payment.events.confirmed` 가 원래 결제 흐름과 분리된 trace 로 찍힌다.
+Worker는 빈 ThreadLocal 로 시작하므로 그대로 발행하면 새 traceId 가 부여되어 `payment.events.confirmed` 가 원래 결제 흐름과 분리된 trace 로 찍힌다.
 
 ### 해법 — 컨텍스트를 작업 객체에 동봉
 
 ```mermaid
 flowchart LR
     Consumer[Kafka consumer 스레드<br/>traceparent 보유] -->|offer 시점 캡처| Channel[PgOutboxChannel<br/>OutboxJob = outboxId + 컨텍스트 2개]
-    Channel -->|take 시점 복원| Worker[PgOutboxImmediateWorker<br/>VT 워커]
+    Channel -->|take 시점 복원| Worker[PgOutboxImmediateWorker<br/>VT Worker]
     Worker -->|복원된 traceparent 로| Pub[Kafka producer]
 ```
 

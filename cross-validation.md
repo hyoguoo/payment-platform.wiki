@@ -2,7 +2,9 @@
 
 > Phase 1 · 데이터 정합성 확립
 
-> ⚠️ **Phase 1 시점 — 이후 진화함**: 본 문서는 모놀리스 시점의 단일 JVM 흐름을 다룬다. 교차 검증 흐름 자체는 유지되나, MSA 분리 후 호출 경계가 HTTP / Kafka 로 바뀌었다 (payment-service ↔ pg-service 는 Kafka 양방향). 현재 시스템은 [architecture](architecture) / [msa-transition](msa-transition) 참고.
+> ⚠️ **Phase 1 시점 — 이후 변경**: 본 문서는 모놀리스 시점의 단일 JVM 흐름을 다룬다.  
+> 교차 검증 흐름 자체는 유지되나, MSA 분리 후 호출 경계가 HTTP / Kafka 로 바뀌었다.  
+> 현재 시스템은 [architecture](architecture) / [msa-transition](msa-transition) 참고.
 
 ---
 
@@ -30,7 +32,7 @@ sequenceDiagram
     participant C as Client
     participant S as Server
     participant T as PG (Toss)
-    Note over C, T: 결제 시퀀스 흐름
+    Note over C,T: 결제 시퀀스 흐름
     C ->> S: 주문 번호 생성 요청 (상품·수량·금액)
     S ->> S: 구매 요청 검증 및 DB 저장 (PaymentEvent 생성)
     S -->> C: 주문 번호 반환
@@ -50,20 +52,17 @@ sequenceDiagram
 
 ## 금액의 신뢰 기반 — 서버 계산 원칙
 
-교차 검증의 핵심 전제는 **서버가 금액의 유일한 원천(source of truth)** 이라는 점이다. 클라이언트는 상품 ID와 수량만 전송하며, 금액은 서버가 직접 계산한다.
+클라이언트는 상품 ID와 수량만 전송하며, 금액은 서버가 직접 계산한다.
 
 ### Checkout 단계: 금액 생성
 
-클라이언트가 `POST /api/v1/payments/checkout`으로 전송하는 데이터는 `CheckoutCommand`로 매핑되며,
-포함되는 필드는 `userId`와`OrderedProduct(productId, quantity)` 목록뿐이다. 금액 필드는 존재하지 않는다.
+클라이언트가 `POST /api/v1/payments/checkout`으로 전송하는 데이터에는 **금액 필드가 존재하지 않으며,상품 목록(`productId`, `quantity`)만 받는다.
 
-`PaymentCheckoutServiceImpl.checkout()`이 호출되면 다음 순서로 금액이 결정된다.
+1. **구매자 검증** — 전달된 `userId`로 사용자 존재 확인
+2. **상품 가격 조회** — 상품 ID 목록으로 DB에서 가격(`ProductInfo.price`) 조회
+3. **결제 도메인 객체 생성** — `PaymentEvent` + 주문별 `PaymentOrder` 묶음 생성
 
-1. `OrderedUserUseCase.getUserInfoById()` — 구매자 검증
-2. `OrderedProductUseCase.getProductInfoList()` — 상품 ID로 DB에서 가격(price) 조회
-3. `PaymentCreateUseCase.createNewPaymentEvent()` — PaymentEvent + PaymentOrder 생성
-
-이때 `PaymentOrder.create()`에서 금액을 계산한다.
+주문별 금액은 `PaymentOrder` 생성 시점에 **DB 가격 × 클라이언트 전달 수량**으로 계산된다.
 
 ```java
 // PaymentOrder.create()
@@ -71,9 +70,8 @@ BigDecimal totalAmount = productInfo.getPrice()
                 .multiply(BigDecimal.valueOf(orderedProduct.getQuantity()));
 ```
 
-DB에 저장된 상품 가격(`ProductInfo.price`)에 수량을 곱하여 주문별 금액을 산출한다. 클라이언트가 전달한 값은 `productId`와 `quantity`뿐이므로, 가격 자체를 조작할 수 없다.
-
-`PaymentEvent.getTotalAmount()`는 모든 `PaymentOrder`의 금액을 합산하여 총 결제 금액을 반환한다.
+클라이언트가 전달한 값은 `productId`와 `quantity`뿐이므로 **가격 자체는 조작할 수 없다**.
+총 결제 금액은 `PaymentEvent`가 자기 산하 `PaymentOrder`들의 금액을 합산해 노출한다.
 
 ```java
 // PaymentEvent.getTotalAmount()
@@ -86,52 +84,52 @@ public BigDecimal getTotalAmount() {
 
 ### Confirm 단계: 금액 대조
 
-클라이언트가 PG 인증 후 전달하는 `PaymentConfirmCommand`에는 `amount`가 포함된다.
-이 금액은 PG SDK가 리다이렉트 시 전달하는 값이며, 서버는 이를 DB에 이미 저장된`getTotalAmount()`와 대조한다.
+클라이언트가 PG 인증 후 전달하는 승인 요청에는 `amount`가 포함된다.
+이 금액은 PG SDK가 리다이렉트 시 전달하는 값이며, 서버는 이를 **Checkout 시점에 자체 계산해 DB에 저장한 총 결제 금액**과 대조한다.
 
 ---
 
 ## 검증 포인트 상세
 
-`OutboxAsyncConfirmService.confirm()` 진입 직후, `PaymentEvent.validateConfirmRequest()` 메서드가 3가지 검증을 순차적으로 수행한다.
-하나라도 실패하면`PaymentValidException`을 던지며 승인 요청 없이 즉시 거부한다.
+승인 요청이 들어오면, **재고 감소·PG 승인 이전에** `PaymentEvent`가 직접 3가지 항목을 순차로 검증한다.
+하나라도 실패하면 `PaymentValidException`을 던지며 승인 요청 없이 즉시 거부한다.
 
 ```mermaid
 flowchart TD
-    classDef pass fill: #D5F5E3, color: #0E6251, stroke: #28B463
-    classDef fail fill: #FADBD8, color: #7B241C, stroke: #E74C3C
-    classDef check fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef action fill: #EBF5FB, color: #21618C, stroke: #3498DB
-    A["confirm() 진입"] --> B["PaymentEvent 조회\nby orderId"]:::action
-    B --> C{"1. buyerId == userId?"}:::check
+    classDef pass fill: #D5F5E3,color: #0E6251,stroke: #28B463
+    classDef fail fill: #FADBD8,color: #7B241C,stroke: #E74C3C
+    classDef check fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef action fill: #EBF5FB,color: #21618C,stroke: #3498DB
+    A["승인 요청 진입"] --> B["주문 번호로\nPaymentEvent 조회"]:::action
+    B --> C{"1. 구매자 ID 일치?"}:::check
     C -- " 불일치 " --> R1["INVALID_USER_ID\n거부"]:::fail
-    C -- " 일치 " --> D{"2. getTotalAmount() == amount?"}:::check
+    C -- " 일치 " --> D{"2. 총 금액 일치?"}:::check
     D -- " 불일치 " --> R2["INVALID_TOTAL_AMOUNT\n거부"]:::fail
-    D -- " 일치 " --> E{"3. orderId == orderId?"}:::check
+    D -- " 일치 " --> E{"3. 주문 번호 일치?"}:::check
     E -- " 불일치 " --> R3["INVALID_ORDER_ID\n거부"]:::fail
     E -- " 일치 " --> G["검증 통과\n→ 재고 감소 + PG 승인"]:::pass
 ```
 
 ### 검증 항목 상세
 
-| # | 검증 항목  | 비교 대상                                               | 에러 코드                           | 방어 대상           |
-|---|--------|-----------------------------------------------------|---------------------------------|-----------------|
-| 1 | 구매자 ID | `PaymentEvent.buyerId` vs `command.userId`          | `INVALID_USER_ID` (E03004)      | 타인 주문 가로채기      |
-| 2 | 총 금액   | `PaymentEvent.getTotalAmount()` vs `command.amount` | `INVALID_TOTAL_AMOUNT` (E03002) | 금액 위변조          |
-| 3 | 주문 번호  | `PaymentEvent.orderId` vs `command.orderId`         | `INVALID_ORDER_ID` (E03003)     | 주문 번호 교체        |
+| # | 검증 항목  | 비교 대상                              | 에러 코드                           | 방어 대상      |
+|---|--------|------------------------------------|---------------------------------|------------|
+| 1 | 구매자 ID | DB 저장 구매자 ID vs 요청에 담긴 사용자 ID      | `INVALID_USER_ID` (E03004)      | 타인 주문 가로채기 |
+| 2 | 총 금액   | Checkout 시 서버가 계산한 총액 vs 요청에 담긴 금액 | `INVALID_TOTAL_AMOUNT` (E03002) | 금액 위변조     |
+| 3 | 주문 번호  | DB 저장 주문 번호 vs 요청에 담긴 주문 번호        | `INVALID_ORDER_ID` (E03003)     | 주문 번호 교체   |
 
 ---
 
 ## 위변조 공격 벡터와 방어 포인트
 
-| 공격 벡터      | 시나리오                                        | 방어 포인트                                      | 방어 계층                                   |
-|------------|---------------------------------------------|---------------------------------------------|-----------------------------------------|
-| 금액 위변조     | PG 리다이렉트 후 `amount` 파라미터를 낮은 값으로 변조         | `getTotalAmount() == amount` 비교             | `PaymentEvent.validateConfirmRequest()` |
-| 타인 주문 가로채기 | 다른 사용자의 `orderId`로 승인 요청 전송                 | `buyerId == userId` 비교                      | `PaymentEvent.validateConfirmRequest()` |
-| 주문 번호 교체   | 유효한 `paymentKey`에 다른 `orderId`를 매칭          | `orderId` 일치 검증                             | `PaymentEvent.validateConfirmRequest()` |
-| 가격 직접 주입   | Checkout 요청에 임의 금액 포함                       | `CheckoutCommand`에 금액 필드 없음, 서버가 DB 가격으로 계산 | `PaymentOrder.create()`                 |
-| 상품 가격 조작   | 클라이언트가 가격을 직접 전달하여 할인 위장                    | `ProductInfo.price`는 DB 조회 결과, 클라이언트 입력 불가  | `OrderedProductUseCase`                 |
-| 수량 0 또는 음수 | 수량을 0이나 음수로 전달하여 환불 유도                      | Presentation 계층 요청 검증                       | Controller Validation                   |
+| 공격 벡터      | 시나리오                                | 방어 포인트                                          | 방어 계층                              |
+|------------|-------------------------------------|-------------------------------------------------|------------------------------------|
+| 금액 위변조     | PG 리다이렉트 후 `amount` 파라미터를 낮은 값으로 변조 | DB 저장 총액과 요청 금액 비교                              | 도메인 검증 (`PaymentEvent`)            |
+| 타인 주문 가로채기 | 다른 사용자의 `orderId`로 승인 요청 전송         | DB 저장 구매자 ID와 요청 사용자 ID 비교                      | 도메인 검증 (`PaymentEvent`)            |
+| 주문 번호 교체   | 유효한 `paymentKey`에 다른 `orderId`를 매칭  | 주문 번호 일치 검증                                     | 도메인 검증 (`PaymentEvent`)            |
+| 가격 직접 주입   | Checkout 요청에 임의 금액 포함               | 요청 본문에 금액 필드 자체가 없음 — 서버가 DB 가격으로 계산            | 도메인 객체 생성 시 금액 산출 (`PaymentOrder`) |
+| 상품 가격 조작   | 클라이언트가 가격을 직접 전달하여 할인 위장            | `ProductInfo.price`는 DB 조회 결과로만 결정, 클라이언트 입력 불가 | 상품 정보 조회 (`OrderedProductUseCase`) |
+| 수량 0 또는 음수 | 수량을 0이나 음수로 전달하여 환불 유도              | Presentation 계층 요청 검증                           | Controller Validation              |
 
 ---
 
@@ -141,18 +139,18 @@ flowchart TD
 
 사용자가 PG 리다이렉트 URL의 `amount` 파라미터를 `50000` → `100`으로 변조한 경우.
 
-- `PaymentEvent.getTotalAmount()` = 50,000 (서버가 Checkout 시 계산한 금액)
-- `command.getAmount()` = 100 (클라이언트가 조작한 금액)
-- `amount.compareTo(getTotalAmount()) != 0` → `PaymentValidException(INVALID_TOTAL_AMOUNT)` 발생
+- DB 저장 총액 = 50,000 (서버가 Checkout 시 계산한 금액)
+- 요청 금액 = 100 (클라이언트가 조작한 금액)
+- 두 값이 불일치 → `PaymentValidException(INVALID_TOTAL_AMOUNT)` 발생
 - PG 승인 요청은 실행되지 않음
 
 ### 시나리오 2: 타인 주문 가로채기
 
-공격자(userId=999)가 다른 사용자(buyerId=1)의 `orderId`를 탈취하여 승인 요청을 전송한 경우.
+공격자(`userId=999`)가 다른 사용자(`buyerId=1`)의 주문 번호를 탈취하여 승인 요청을 전송한 경우.
 
-- `PaymentEvent.buyerId` = 1
-- `command.getUserId()` = 999
-- `!this.buyerId.equals(userId)` → `PaymentValidException(INVALID_USER_ID)` 발생
+- DB 저장 구매자 ID = 1
+- 요청 사용자 ID = 999
+- 두 값이 불일치 → `PaymentValidException(INVALID_USER_ID)` 발생
 - 구매자 본인만 해당 주문의 승인을 요청할 수 있음
 
 ---
@@ -161,21 +159,21 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    classDef presentation fill: #E8EAF6, color: #283593, stroke: #5C6BC0
-    classDef application fill: #EBF5FB, color: #21618C, stroke: #3498DB
-    classDef domain fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef infra fill: #F3E5F5, color: #4A148C, stroke: #7B1FA2
+    classDef presentation fill: #E8EAF6,color: #283593,stroke: #5C6BC0
+    classDef application fill: #EBF5FB,color: #21618C,stroke: #3498DB
+    classDef domain fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef infra fill: #F3E5F5,color: #4A148C,stroke: #7B1FA2
     subgraph Presentation
-        A["PaymentController\nconfirm()"]:::presentation
+        A["PaymentController\n승인 요청 진입"]:::presentation
     end
     subgraph Application ["Application (@Transactional)"]
-        B["OutboxAsyncConfirmService\nconfirm()"]:::application
-        C["PaymentLoadUseCase\ngetPaymentEventByOrderId()"]:::application
-        D["PaymentTransactionCoordinator\nexecutePaymentAndStockDecreaseWithOutbox()"]:::application
+        B["OutboxAsyncConfirmService\n승인 처리 오케스트레이션"]:::application
+        C["PaymentLoadUseCase\n주문 번호로 결제 이벤트 조회"]:::application
+        D["PaymentTransactionCoordinator\n재고 감소 + PG 승인 트랜잭션"]:::application
     end
     subgraph Domain
-        E["PaymentEvent\nvalidateConfirmRequest()"]:::domain
-        F["PaymentOrder\ncreate() — 금액 계산"]:::domain
+        E["PaymentEvent\n승인 요청 검증"]:::domain
+        F["PaymentOrder\n금액 계산"]:::domain
     end
     subgraph Infrastructure
         G["PaymentEventRepository"]:::infra
@@ -194,14 +192,14 @@ flowchart LR
 
 ## 설계 결정 요약
 
-| 결정                                              | 이유                                                         |
-|-------------------------------------------------|------------------------------------------------------------|
-| 클라이언트에서 금액 필드 제거 (`CheckoutCommand`에 금액 없음)     | 금액 위변조의 근본 원인 차단. 서버가 DB 가격 × 수량으로 계산하여 클라이언트 신뢰 의존 제거     |
-| `validateConfirmRequest()`를 도메인 엔티티 메서드로 배치     | 검증 로직이 도메인 규칙이므로 엔티티에 위치. Application 계층 변경 없이 검증 항목 추가 가능 |
-| 3가지 검증을 순차 실행 후 즉시 예외                           | 하나라도 실패하면 승인 자체를 차단. 부분 통과로 인한 보안 허점 방지                    |
-| Checkout 시점에 `PaymentEvent` + `PaymentOrder` 생성 | 승인 전에 서버 측 정답 데이터를 확보하여, confirm 시점에 비교 기준으로 사용            |
-| PG 조회 후 승인 (선행 조회 패턴)                           | PG에서 결제 정보를 먼저 조회하여 서버 DB와 교차 검증. 외부 장애 시 불필요한 승인 시도 방지    |
-| 검증 실패 시 `PaymentValidException` 사용              | `PaymentStatusException`(상태 전이 오류)과 구분하여 에러 원인 식별 용이       |
+| 결정                                              | 이유                                                                    |
+|-------------------------------------------------|-----------------------------------------------------------------------|
+| 클라이언트에서 금액 필드 제거                                | 금액 위변조의 근본 원인 차단. 서버가 DB 가격 × 수량으로 계산하여 클라이언트 신뢰 의존 제거                |
+| 승인 요청 검증을 도메인 엔티티 책임으로 배치                       | 검증 로직이 도메인 규칙이므로 `PaymentEvent`에 위치. Application 계층 변경 없이 검증 항목 추가 가능 |
+| 3가지 검증을 순차 실행 후 즉시 예외                           | 하나라도 실패하면 승인 자체를 차단. 부분 통과로 인한 보안 허점 방지                               |
+| Checkout 시점에 `PaymentEvent` + `PaymentOrder` 생성 | 승인 전에 서버 측 정답 데이터를 확보하여, confirm 시점에 비교 기준으로 사용                       |
+| PG 조회 후 승인 (선행 조회 패턴)                           | PG에서 결제 정보를 먼저 조회하여 서버 DB와 교차 검증. 외부 장애 시 불필요한 승인 시도 방지               |
+| 검증 실패 시 `PaymentValidException` 사용              | `PaymentStatusException`(상태 전이 오류)과 구분하여 에러 원인 식별 용이                  |
 
 ---
 
@@ -209,7 +207,7 @@ flowchart LR
 
 - [결제 상태 관리](state-management) — `PaymentEvent` 상태 머신과 상태 전환 가드
 - [비동기 Outbox 처리](async-outbox) — confirm 이후 비동기 승인 처리 흐름
-- [보상 트랜잭션](compensation-tx) — 검증 통과 후 재고 감소 실패 시 보상 처리
+- [보상 TX](compensation-tx) — 검증 통과 후 재고 감소 실패 시 보상 처리
 - [트랜잭션 범위](tx-scope) — 검증·재고 감소·상태 전이의 트랜잭션 경계
 - [멱등성](idempotency) — Checkout 멱등성 키와 중복 요청 처리
 - [재시도·복구](retry-recovery) — 승인 실패 후 재시도 흐름

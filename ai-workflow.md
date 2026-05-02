@@ -135,7 +135,7 @@ flowchart TB
         R_LIST --> R_USER
         R_FIX[Implementer\n수정 dispatch]
         R_USER -->|수정 승인| R_FIX
-        R_USER -->|skip| R_DONE[review 완료]
+        R_USER -->|건너뜀| R_DONE[review 완료]
         R_FIX --> R_DONE
     end
 
@@ -168,20 +168,20 @@ flowchart TB
         V_PR --> V_FINAL
     end
 
-    classDef default fill: #f9f9f9, stroke: #999, color: #333
-    style D_USER1 fill: #FFE0B2, stroke: #F57C00, color: #333
-    style D_STOP fill: #FFE0B2, stroke: #F57C00, color: #333
-    style P_STOP fill: #FFE0B2, stroke: #F57C00, color: #333
-    style PR_STOP fill: #FFE0B2, stroke: #F57C00, color: #333
-    style E_STOP fill: #FFE0B2, stroke: #F57C00, color: #333
-    style R_USER fill: #FFE0B2, stroke: #F57C00, color: #333
-    style R_STOP fill: #FFE0B2, stroke: #F57C00, color: #333
-    style D_PRE fill: #E3F2FD, stroke: #1565C0, color: #333
-    style D_POST fill: #E3F2FD, stroke: #1565C0, color: #333
-    style P_PRE fill: #E3F2FD, stroke: #1565C0, color: #333
-    style P_POST fill: #E3F2FD, stroke: #1565C0, color: #333
-    style PR_FAIL fill: #FFCDD2, stroke: #C62828, color: #333
-    style V_FAIL fill: #FFCDD2, stroke: #C62828, color: #333
+    classDef default fill: #f9f9f9,stroke: #999,color: #333
+    style D_USER1 fill: #FFE0B2,stroke: #F57C00,color: #333
+    style D_STOP fill: #FFE0B2,stroke: #F57C00,color: #333
+    style P_STOP fill: #FFE0B2,stroke: #F57C00,color: #333
+    style PR_STOP fill: #FFE0B2,stroke: #F57C00,color: #333
+    style E_STOP fill: #FFE0B2,stroke: #F57C00,color: #333
+    style R_USER fill: #FFE0B2,stroke: #F57C00,color: #333
+    style R_STOP fill: #FFE0B2,stroke: #F57C00,color: #333
+    style D_PRE fill: #E3F2FD,stroke: #1565C0,color: #333
+    style D_POST fill: #E3F2FD,stroke: #1565C0,color: #333
+    style P_PRE fill: #E3F2FD,stroke: #1565C0,color: #333
+    style P_POST fill: #E3F2FD,stroke: #1565C0,color: #333
+    style PR_FAIL fill: #FFCDD2,stroke: #C62828,color: #333
+    style V_FAIL fill: #FFCDD2,stroke: #C62828,color: #333
 ```
 
 |     단계      |           목적           |                   주요 페르소나                    |
@@ -248,10 +248,10 @@ flowchart TB
     D2 -->|fail| D1
     E[/"완료 브리핑\nto-be 플로우차트"/]
     D2 -->|pass| E
-    classDef default fill: #f9f9f9, stroke: #999, color: #333
-    style B fill: #E3F2FD, stroke: #1565C0, color: #333
-    style C fill: #FFE0B2, stroke: #F57C00, color: #333
-    style E fill: #E3F2FD, stroke: #1565C0, color: #333
+    classDef default fill: #f9f9f9,stroke: #999,color: #333
+    style B fill: #E3F2FD,stroke: #1565C0,color: #333
+    style C fill: #FFE0B2,stroke: #F57C00,color: #333
+    style E fill: #E3F2FD,stroke: #1565C0,color: #333
 ```
 
 Interviewer가 개발자와 직접 질의응답하며 설계 문서를 작성한다.
@@ -275,9 +275,9 @@ flowchart TB
     B3 -->|fail| B1
     C[/"완료 브리핑"/]
     B3 -->|pass| C
-    classDef default fill: #f9f9f9, stroke: #999, color: #333
-    style A fill: #E3F2FD, stroke: #1565C0, color: #333
-    style C fill: #E3F2FD, stroke: #1565C0, color: #333
+    classDef default fill: #f9f9f9,stroke: #999,color: #333
+    style A fill: #E3F2FD,stroke: #1565C0,color: #333
+    style C fill: #E3F2FD,stroke: #1565C0,color: #333
 ```
 
 각 페르소나의 역할은 다음과 같다.
@@ -303,8 +303,8 @@ flowchart TB
     B1 -->|pass| C[execute 진행]
     B1 -->|revise| D[Planner 재dispatch\nPLAN 수정] --> B1
     B1 -->|" fail (critical) "| E["discuss로 복귀"]
-    classDef default fill: #f9f9f9, stroke: #999, color: #333
-    style E fill: #FFCDD2, stroke: #C62828, color: #333
+    classDef default fill: #f9f9f9,stroke: #999,color: #333
+    style E fill: #FFCDD2,stroke: #C62828,color: #333
 ```
 
 Plan Reviewer가 구조 완전성, traceability, 의존 순서를 1회 판정하고 세 갈래로 분기한다.
@@ -328,7 +328,7 @@ flowchart TB
     E -->|pass| F{다음 태스크?}
     F -->|있음| A
     F -->|없음| G[모든 태스크 완료]
-    classDef default fill: #f9f9f9, stroke: #999, color: #333
+    classDef default fill: #f9f9f9,stroke: #999,color: #333
 ```
 
 tdd 플래그에 따라 구현 방식이 달라진다.
@@ -356,17 +356,17 @@ flowchart TB
     B1 --> C[findings 분류\ncritical / major / minor]
     C --> D{{개발자: 항목별 수정 여부 결정}}
     D -->|수정 승인| E[Implementer\n수정 dispatch]
-    D -->|skip| F[review 완료]
+    D -->|건너뜀| F[review 완료]
     E --> F
-    classDef default fill: #f9f9f9, stroke: #999, color: #333
-    style D fill: #FFE0B2, stroke: #F57C00, color: #333
+    classDef default fill: #f9f9f9,stroke: #999,color: #333
+    style D fill: #FFE0B2,stroke: #F57C00,color: #333
 ```
 
 findings는 severity별로 처리 방식이 다르다.
 
 - critical: 항목마다 개별 확인, 수정 필수
 - major: 일괄 확인 후 수정 여부 결정
-- minor: 일괄 skip 가능
+- minor: 일괄 건너뜀 가능
 
 실제 코드 수정은 메인 오케스트레이터가 아닌 Implementer 서브에이전트가 담당한다.
 
@@ -396,8 +396,8 @@ flowchart TB
 
     D1 -->|pass| E1
     E1 --> F["작업 완료"]
-    classDef default fill: #f9f9f9, stroke: #999, color: #333
-    style Z fill: #FFCDD2, stroke: #C62828, color: #333
+    classDef default fill: #f9f9f9,stroke: #999,color: #333
+    style Z fill: #FFCDD2,stroke: #C62828,color: #333
 ```
 
 verify 단계는 판정과 파일 수정을 진행하므로 책임을 명확히 분리한다.

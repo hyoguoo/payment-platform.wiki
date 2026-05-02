@@ -2,7 +2,9 @@
 
 > Phase 3 · 운영 가시성 및 안정성
 
-> ⚠️ **Phase 3 시점 — 이후 진화함**: 본문에 등장하는 클래스명(`FakeTossHttpOperator` / `TossOperator` 등) 은 모놀리스 시점이며 현재 코드에는 없다. Fake 패턴 자체는 유지되며, 현재는 pg-service 의 `FakePgGatewayStrategy` 등으로 재구성됐다. 현재 시스템은 [architecture](architecture) 참고.
+> ⚠️ **Phase 3 시점 — 이후 변경**: 본문에 등장하는 클래스명(`FakeTossHttpOperator` / `TossOperator` 등) 은 모놀리스 시점이며 현재 코드에는 다르게 표현되고 있다.  
+> Fake 패턴 자체는 유지되며, 현재는 pg-service 의 `FakePgGatewayStrategy` 등으로 재구성됐다.  
+> 현재 시스템은 [architecture](architecture) 참고.
 
 ---
 
@@ -23,14 +25,14 @@ Fake는 시나리오별로 원하는 응답을 반환하도록 프로그래밍�
 ### 테스트 아키텍처 — Port/Adapter/Fake 관계
 
 헥사고날 아키텍처의 Port-Adapter 경계를 활용하여, 테스트 시 Adapter 계층만 Fake로 교체한다.
-도메인과 애플리케이션 계층은 프로덕션 코드 그대로 실행되므로 상태 전이, 보상 트랜잭션 등 핵심 로직이 실제 환경과 동일하게 검증된다.
+도메인과 애플리케이션 계층은 프로덕션 코드 그대로 실행되므로 상태 전이, 보상 TX 등 핵심 로직이 실제 환경과 동일하게 검증된다.
 
 ```mermaid
 flowchart LR
-    classDef port fill: #D6EAF8, color: #1B4F72, stroke: #2E86C1
-    classDef adapter fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef fake fill: #D5F5E3, color: #0E6251, stroke: #28B463
-    classDef domain fill: #F5F5F5, color: #212121, stroke: #9E9E9E
+    classDef port fill: #D6EAF8,color: #1B4F72,stroke: #2E86C1
+    classDef adapter fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef fake fill: #D5F5E3,color: #0E6251,stroke: #28B463
+    classDef domain fill: #F5F5F5,color: #212121,stroke: #9E9E9E
 
     subgraph 도메인애플리케이션
         UC["PaymentCommandUseCase"]:::domain
@@ -108,8 +110,8 @@ flowchart LR
 **동작 방식:**
 
 - `requestGet()`: 항상 `IN_PROGRESS` 상태의 `TossPaymentApiResponse` 반환 (네트워크 지연 시뮬레이션 후)
-- `requestPost()`: 지연 시뮬레이션 후, 타임아웃 임계값 초과 시 `ResourceAccessException` 발생, 에러 설정 시 `RuntimeException`(에러 JSON 포함) 발생, 그
-  외 `DONE` 상태 응답 반환
+- `requestPost()`: 지연 시뮬레이션 후, 타임아웃 임계값 초과 시 `ResourceAccessException` 발생
+    - 에러 설정 시 `RuntimeException`(에러 JSON 포함) 발생, 그 외 `DONE` 상태 응답 반환
 
 ### FakeTossOperator — 단위 테스트용 PG 연동 대체
 
@@ -126,12 +128,12 @@ flowchart LR
 
 **인터페이스 구현:**
 
-| 메서드                                       | 동작                                                       |
-|-------------------------------------------|----------------------------------------------------------|
+| 메서드                                       | 동작                                                           |
+|-------------------------------------------|--------------------------------------------------------------|
 | `findPaymentInfoByOrderId(orderId)`       | 항상 DONE 상태의 `TossPaymentInfo` 반환 (정상 경로를 고정하여 다른 분기 테스트에 집중) |
 | `findPaymentInfoByPaymentKey(paymentKey)` | 항상 DONE 상태의 `TossPaymentInfo` 반환 (정상 경로를 고정하여 다른 분기 테스트에 집중) |
-| `confirmPayment(command, key)`            | `shouldFail`이면 `PaymentGatewayApiException`, 아니면 DONE 반환 |
-| `cancelPayment(command, key)`             | 항상 CANCELED 상태의 `TossPaymentInfo` 반환                     |
+| `confirmPayment(command, key)`            | `shouldFail`이면 `PaymentGatewayApiException`, 아니면 DONE 반환     |
+| `cancelPayment(command, key)`             | 항상 CANCELED 상태의 `TossPaymentInfo` 반환                         |
 
 ### FakePaymentEventRepository — 상태 보존 인메모리 저장소
 
@@ -162,10 +164,10 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    classDef infra fill: #D6EAF8, color: #1B4F72, stroke: #2E86C1
-    classDef config fill: #FEF9E7, color: #7D6608, stroke: #F1C40F
-    classDef cleanup fill: #FADBD8, color: #7B241C, stroke: #E74C3C
-    classDef test fill: #D5F5E3, color: #0E6251, stroke: #28B463
+    classDef infra fill: #D6EAF8,color: #1B4F72,stroke: #2E86C1
+    classDef config fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
+    classDef cleanup fill: #FADBD8,color: #7B241C,stroke: #E74C3C
+    classDef test fill: #D5F5E3,color: #0E6251,stroke: #28B463
     A["BaseIntegrationTest"]:::config
     A --> B["Testcontainers MySQL 8.0\nwithReuse(true)"]:::infra
     A --> C["@ActiveProfiles('test')\nddl-auto: create-drop"]:::config
@@ -234,7 +236,7 @@ JdbcTemplate으로 테스트 데이터를 직접 삽입하고, API 호출 후 DB
 
 ### 단위 테스트 — OutboxProcessingServiceTest
 
-`Mockito.mock()`으로 의존성을 주입하고, 복구 사이클(`process()`)의 분기별 동작을 검증한다.
+`Mockito.mock()`으로 의존성을 주입하고, 복구 사이클(`OutboxProcessingService`)의 분기별 동작을 검증한다.
 
 | 시나리오                    | 테스트 메서드                                                                  | 검증 내용                        |
 |-------------------------|--------------------------------------------------------------------------|------------------------------|
@@ -268,7 +270,7 @@ Mock은 각 호출을 독립적으로 스텁해야 해서 시나리오 맥락이
 
 | 결정                                     | 이유                                                                                                                                 |
 |----------------------------------------|------------------------------------------------------------------------------------------------------------------------------------|
-| `FakeTossHttpOperator`를 `src/main`에 배치 | 벤치마크 프로파일(k6)에서도 동일 Fake를 재사용해야 하므로, `src/test` 전용으로 두면 벤치마크 시 접근 불가. `@Profile` 조건부 Bean 등록으로 프로덕션 프로파일에서는 활성화되지 않도록 격리 |
+| `FakeTossHttpOperator`를 `src/main`에 배치 | 벤치마크 프로파일(k6)에서도 동일 Fake를 재사용해야 하므로, `src/test` 전용으로 두면 벤치마크 시 접근 불가. `@Profile` 조건부 Bean 등록으로 프로덕션 프로파일에서는 활성화되지 않도록 격리           |
 | 나머지 Fake를 `src/test`에 배치               | 벤치마크에서 사용하지 않는 Fake는 프로덕션 classpath에 포함될 필요 없음                                                                                     |
 | `ReflectionTestUtils` 경유 제어            | `FakeTossHttpOperator`가 `src/main`에 있어 테스트 전용 메서드를 public으로 노출하면 프로덕션 코드에서 오용 가능. `@SuppressWarnings("unused")` + Reflection으로 캡슐화 |
 

@@ -1,12 +1,12 @@
 # 메시지 전달 보장 — at-least-once + 멱등 소비
 
-> Kafka 메시지의 처리 정확도는 두 가지 보장이 결합될 때 성립한다.
-> 발행 측은 최소 한 번 전달(at-least-once), 소비 측은 같은 메시지를 두 번 처리하지 않는 멱등 소비.
+> Kafka 메시지의 처리 정확도는 두 가지 보장이 결합될 때 성립한다.  
+> 발행 측은 최소 한 번 전달(at-least-once), 소비 측은 같은 메시지를 두 번 처리하지 않는 멱등 소비.  
 > 본 프로젝트의 세 서비스 dedupe 패턴과 DLQ 처리를 다룬다.
 
 ---
 
-> Kafka 에 도달한 메시지를 중복 없이 소비하는 방법을 다룬다.
+> Kafka 에 도달한 메시지를 중복 없이 소비하는 방법을 다룬다.  
 > 발행 측 보장은 [outbox 패턴](outbox-pattern) 위키를 참조한다.
 
 ---
@@ -73,11 +73,11 @@ producer 가 같은 메시지를 한 번 더 보내면 broker 에는 두 개의 
 
 세 비즈니스 서비스의 소비자가 사용하는 멱등 메커니즘은 서로 다르다.
 
-|   서비스   |                              어댑터                              |             저장소              |             패턴              |                  후속 작업과의 관계                   |
-|:-------:|:-------------------------------------------------------------:|:----------------------------:|:---------------------------:|:---------------------------------------------:|
-| payment |                `EventDedupeStoreRedisAdapter`                 |     Redis (redis-dedupe)     |       two-phase lease       | 후속 작업이 Redis 와 다른 자원(RDB) → 도메인 가드로 별도 멱등성 회복 |
-|   pg    | `EventDedupeStoreRedisAdapter` + `PgInboxRepository.markSeen` | Redis + RDB pg_inbox 2-layer | Redis 빠른 거름 + RDB atomic 거름 |           RDB layer 가 후속 작업과 같은 TX            |
-| product |                    `JdbcEventDedupeStore`                     |   RDB stock_commit_dedupe    |        RDB 단일 layer         |              후속 작업(재고 차감)과 같은 TX              |
+|   서비스   |                         어댑터                         |             저장소              |             패턴              |                  후속 작업과의 관계                   |
+|:-------:|:---------------------------------------------------:|:----------------------------:|:---------------------------:|:---------------------------------------------:|
+| payment |           `EventDedupeStoreRedisAdapter`            |     Redis (redis-dedupe)     |       two-phase lease       | 후속 작업이 Redis 와 다른 자원(RDB) → 도메인 가드로 별도 멱등성 회복 |
+|   pg    | `EventDedupeStoreRedisAdapter` + `pg_inbox` 본 처리 마킹 | Redis + RDB pg_inbox 2-layer | Redis 빠른 거름 + RDB atomic 거름 |           RDB layer 가 후속 작업과 같은 TX            |
+| product |               `JdbcEventDedupeStore`                |   RDB stock_commit_dedupe    |        RDB 단일 layer         |              후속 작업(재고 차감)과 같은 TX              |
 
 세 서비스가 다른 패턴을 쓰는 이유는 도메인 요구가 다르기 때문이다.
 
@@ -130,7 +130,7 @@ sequenceDiagram
 | long  | longTtl  | P8D (8일)  | processMessage 성공 후 연장. Kafka retention(7일) + 복구 버퍼(1일) |
 
 leaseTtl 5분이 너무 짧으면 처리가 5분을 넘는 순간 lease 가 풀려 다른 consumer 가 같은 메시지를 다시 잡는다.
-너무 길면 워커가 죽었을 때 다음 워커 픽업이 느려질 수 있어, 짧게 설정했다.
+너무 길면 Worker가 죽었을 때 다음 Worker 픽업이 느려질 수 있어, 짧게 설정했다.
 processMessage 의 일반 처리 시간(수 초) + 네트워크 여유 + 안전 마진을 고려한 5분이 baseline 이다.
 
 longTtl 은 Kafka retention(7일) 보다 길어야 한다.
@@ -196,7 +196,7 @@ sequenceDiagram
     Prod ->> DB: stock_commit_dedupe INSERT IGNORE eventUuid
     alt 중복
         DB -->> Prod: rowsAffected = 0
-        Prod ->> DB: COMMIT (재고 차감 skip)
+        Prod ->> DB: COMMIT (재고 차감 건너뜀)
     else 신규
         DB -->> Prod: rowsAffected = 1
         Prod ->> DB: 재고 차감
