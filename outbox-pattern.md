@@ -185,8 +185,9 @@ flowchart LR
 ### 패턴 B — In-memory channel (pg_outbox)
 
 pg-service 의 outbox 발행은 Kafka consumer 스레드 안에서 트리거된다.
-consumer 스레드가 발행 호출까지 직접 수행하면 다음 메시지 polling 이 막혀 consumer lag 이 쌓이므로,
-consumer 는 `OutboxJob` in-memory `LinkedBlockingQueue`에 offer 하고, 별도 VT Worker(`PgOutboxImmediateWorker`)가 take 해 발행한다.
+consumer 스레드가 `KafkaTemplate.send().get(timeout)` 으로 broker ack 까지 직접 기다리면 같은 스레드의 다음 `poll()` 이 그 시간만큼 묶여 lag 이 쌓이므로,
+consumer 는 `OutboxJob` 을 in-memory `LinkedBlockingQueue` 에 offer 만 하고,
+별도 VT Worker(`PgOutboxImmediateWorker` ×`worker-count`)가 take 해 발행한다.
 
 ```mermaid
 flowchart LR
@@ -196,8 +197,7 @@ flowchart LR
     Sched[Scheduled PgOutboxPollingWorker] -->|폴백 경로| Relay
 ```
 
-`OutboxJob` 안에 OTel Context / MDC ContextSnapshot 을 함께 담아 Worker 스레드에서 명시적으로 복원하므로,
-**컨텍스트 전달이 Spring auto-config 에 가려지지 않고 코드 위에 보이는 구조적 장치**가 된다.
+`OutboxJob` 안에 OTel Context / MDC ContextSnapshot 을 함께 담아 Worker 스레드에서 복원하여 로그 연속성을 유지한다.
 큐가 가득 차면 폴링 폴백(`PgOutboxPollingWorker`)이 RDB 에서 직접 픽업하므로 메시지 손실은 없다.
 
 위임 동기, 단계별 OTel/MDC 캡처·복원 코드, 두 storage 를 동시에 챙겨야 하는 이유, fallback 정책 같은 디테일은 별도 문서에서 다룬다.

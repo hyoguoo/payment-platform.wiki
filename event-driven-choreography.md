@@ -19,6 +19,46 @@
 한 서비스가 다른 서비스의 내부 절차를 알 필요가 없고, 새 서비스가 흐름에 끼어들 때 발행자 코드를 건드리지 않아도 된다는 점이 강점이다.
 대신 흐름의 전체 그림이 코드에 단일 위치로 적혀있지 않으므로 각 서비스의 메시지 책임을 잘 정렬해야 한다.
 
+### 코레오그래피인가 결정 이유
+
+#### 1. 결합 방향의 차이
+
+오케스트레이션은 조율자가 모든 참여 서비스의 API / 상태머신 / 실패 모드를 알고 있다.
+코레오그래피는 발행자가 이벤트만 토픽에 던지고, 누가 그것을 어떻게 해석할지는 소비자 책임이다.
+
+|      관계       |         오케스트레이션         |            코레오그래피            |
+|:-------------:|:-----------------------:|:----------------------------:|
+|     의존 방향     |  orchestrator → 모든 참여자  | 발행자 ⛔ 소비자 (서로 모름, 토픽 계약만 공유) |
+|  새 소비자 추가 시   | orchestrator 코드 변경 + 배포 | 새 서비스가 토픽 구독만 하면 됨, 발행자 무변경  |
+| payment 의 결정권 |    자기 자리에 있음 (호출 지휘)    | 자기 자리에 있음 (사실 발행 + 결과 사실 소비) |
+
+payment-service 는 "재고(승인) 확정됐다" 를 발행할 뿐, product-service 가 그것으로 RDB 차감을 어떻게 하는지 모른다.
+미래에 analytics-service / notification-service 가 같은 토픽을 구독해도 payment-service 는 손대지 않고 처리할 수 있다.
+
+#### 2. 운영 단순성 — 추가 인프라 비용
+
+오케스트레이션 패턴은 안정적인 운영을 위해 다음을 별도로 고려해야한다.
+
+- orchestrator 자체의 상태 storage (워크플로우 인스턴스 영속화)
+- 워크플로우 정의 DSL / BPMN / 코드의 배포 lifecycle
+- orchestrator HA 클러스터 — leader election / split-brain 방지
+- 워크플로우 정의 변경 시 in-flight 인스턴스의 마이그레이션 전략
+
+본 프로젝트는 이미 Kafka 를 메시지 인프라로 두고 있고, 각 서비스가 자기 도메인 outbox 로 발행 보장을 책임진다.
+코레오그래피는 추가 운영 단위가 필요하지 않지만, 오케스트레이터를 추가하면 그것을 운영 / 모니터링 / 배포 / 장애 대응할 책임 1단위가 늘어난다.
+
+#### 언제 오케스트레이션이 더 맞는가
+
+본 결정이 코레오그래피가 항상 옳가는 의미가 아니다.
+다음 중 하나라도 만족하면 오케스트레이션이 더 적합한 선택이 될 수 있다.
+
+- 워크플로우가 사람의 승인 단계 (manual approval) 포함
+- 복잡한 보상 트랜잭션 체이닝 필요
+- 워크플로우 변경이 빈번하고 비즈니스 분석가가 직접 정의
+- 다수의 마이크로서비스 간 흐름을 비즈니스 차원에서 관리
+
+본 프로젝트는 4 비즈니스 서비스 + 단일 결제 도메인 lifecycle 이라 위 조건 어디에도 해당되지 않는다.
+
 ---
 
 ## 토픽 카탈로그
@@ -195,6 +235,42 @@ producer 가 재전송하는 것이 아니라, 명시적으로 같은 토픽에 
 - 주문 단위 순서가 본질인 토픽은 orderId 사용
 - 상품 단위 순서가 본질인 stock-committed 는 productId 사용
 - 결과 처리 영구 실패는 추적 단위가 멱등 키 자체이므로 events.confirmed.dlq 는 eventUuid 사용
+
+---
+
+## 메시지 순서 보장
+
+분산 메시지 시스템의 순서 보장은 절대적 글로벌 순서가 아니라 어떤 단위로 묶어 순서를 줄 것인가의 문제다.
+Kafka는 파티션단위로 보장해주지만, 도메인 가드를 한 층 더 얹는 식으로 개선했다.
+
+### 같은 키 → 같은 파티션 → producer-side 순서 동행
+
+producer 가 같은 키로 두 메시지를 보내면, partitioner 가 같은 파티션으로 라우팅한다.
+broker 는 도착 순서대로 offset 을 부여하므로 같은 파티션 내부의 순서는 보존된다.
+
+```mermaid
+flowchart LR
+    P1["producer\norderId=A msg#1"] --> Part1["partition 0"]
+    P2["producer\norderId=A msg#2"] --> Part1
+    P3["producer\norderId=B msg#1"] --> Part2["partition 1"]
+    Part1 --> C1["consumer thread A\n순서 A1 → A2"]
+    Part2 --> C2["consumer thread B\n순서 B1"]
+```
+
+#### 본 프로젝트에서 이 보장이 적용되는 단위
+
+| 토픽                               | 키         | 단위                               |
+|:---------------------------------|:----------|:---------------------------------|
+| `payment.commands.confirm`       | orderId   | 같은 주문의 명령은 항상 producer 발행 순으로 소비 |
+| `payment.events.confirmed`       | orderId   | 같은 주문의 결과 회신은 항상 발행 순으로 소비       |
+| `payment.events.stock-committed` | productId | 같은 상품의 재고 사실은 항상 발행 순으로 소비       |
+
+### 싱글 스레드 기반 처리 (max.poll.records 내 순서 보존)
+
+Spring Kafka 기본 consumer 카프카 리스너 설정은 하나의 스레드에서만 메시지를 처리하기 때문에, 같은 키를 다른 스레드가 먼저 처리하지 않게 되어 성립한다.
+
+- 추가 concurrency 설정 없이 기본 single thread per partition 을 유지
+- 처리량 부족 시 멀티 thread per partition 모델 (Spring Kafka 의 `concurrency` > 파티션 수, 또는 `BatchListener` + 사용자 분배) 을 도입 고려 가능
 
 ---
 
