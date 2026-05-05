@@ -1,5 +1,7 @@
 # 이벤트 드리븐 코레오그래피
 
+> 🚧 **Phase 6 작업 중 — 일부 미반영**: 본 페이지 일부 결정 / 구현이 아직 코드와 정합 안 맞을 수 있다.
+
 > 결제 확정은 한 서비스가 다른 서비스를 직접 호출하지 않는다.  
 > Kafka 토픽 위에 메시지를 발행하면 각 서비스가 자기 책임 영역에서 처리한다.  
 > 토픽 카탈로그 / 3자 시퀀스 / 키 전략을 다룬다.
@@ -92,17 +94,17 @@ payment-service 는 "재고(승인) 확정됐다" 를 발행할 뿐, product-ser
 
 이어지는 시퀀스 다이어그램과 self-loop 설명에 등장하는 도메인 용어를 짧게 정리한다.
 
-|                        용어                         | 짧은 풀이                                                                                                         |
-|:-------------------------------------------------:|---------------------------------------------------------------------------------------------------------------|
-|                      outbox                       | 트랜잭션과 함께 RDB 에 메시지를 적어두고 Worker가 발행하는 패턴 — 발행 측 테이블 명명은 서비스별로 `payment_outbox` / `pg_outbox` / `stock_outbox` |
-|                     pg_inbox                      | 수신 메시지를 RDB 에 기록해 중복 소비를 막는 inbox 테이블 (수신 측 대응)                                                               |
-|                      dedupe                       | 같은 메시지를 두 번 처리하지 않도록 식별자를 기록·검사하는 동작                                                                          |
-|                  two-phase lease                  | 소비 시작 시 lease 획득(짧은 TTL) → 처리 후 lease 제거 또는 긴 TTL 로 연장하는 두 단계 멱등 패턴                                           |
-|                    attempt 헤더                     | Kafka 메시지 헤더에 시도 횟수를 실어 retry 카운트를 메시지 자체에 동행시키는 방식                                                           |
-|                   Redis 선차감 캐시                    | 결제 진입 시 재고를 Redis 에 먼저 차감하고, 결과에 따라 RDB 누적 차감 또는 캐시 INCR 보상                                                   |
-|                   at-least-once                   | 최소 한 번 전달 보장 — 중복은 발생할 수 있으나 손실은 없음. 소비자 측 멱등성 필수                                                             |
-|                OTel / traceparent                 | OpenTelemetry — 관측성 프레임워크. traceparent 는 W3C Trace Context 표준 헤더로 분산 트레이스 식별자를 메시지에 동행                        |
-| handleApproved / handleFailed / handleQuarantined | payment-service `PaymentConfirmResultUseCase` 의 결과별 핸들러 메서드                                                   |
+|                        용어                         | 짧은 풀이                                                                                                                                                 |
+|:-------------------------------------------------:|-------------------------------------------------------------------------------------------------------------------------------------------------------|
+|                      outbox                       | 트랜잭션과 함께 RDB 에 메시지를 적어두고 Worker가 발행하는 패턴 — 발행 측 테이블 명명은 서비스별로 `payment_outbox` / `pg_outbox`                                                          |
+|                     pg_inbox                      | 수신 메시지를 RDB 에 기록해 중복 소비를 막는 inbox 테이블 (수신 측 대응)                                                                                                       |
+|                      dedupe                       | 같은 메시지를 두 번 처리하지 않도록 식별자를 기록·검사하는 동작                                                                                                                  |
+|                     Kafka EOS                     | consumer offset commit + producer send 를 한 트랜잭션으로 묶어 발행과 소비의 어긋남을 차단하는 패턴 (`KafkaTransactionManager` + `sendOffsetsToTransaction` + `read_committed`) |
+|                    attempt 헤더                     | Kafka 메시지 헤더에 시도 횟수를 실어 retry 카운트를 메시지 자체에 동행시키는 방식                                                                                                   |
+|                   Redis 선차감 캐시                    | 결제 진입 시 재고를 Redis 에 먼저 차감하고, 결과에 따라 RDB 누적 차감 또는 캐시 INCR 보상                                                                                           |
+|                   at-least-once                   | 최소 한 번 전달 보장 — 중복은 발생할 수 있으나 손실은 없음. 소비자 측 멱등성 필수                                                                                                     |
+|                OTel / traceparent                 | OpenTelemetry — 관측성 프레임워크. traceparent 는 W3C Trace Context 표준 헤더로 분산 트레이스 식별자를 메시지에 동행                                                                |
+| handleApproved / handleFailed / handleQuarantined | payment-service `PaymentConfirmResultUseCase` 의 결과별 핸들러 메서드                                                                                           |
 
 ---
 
@@ -128,7 +130,7 @@ sequenceDiagram
     Vendor -->> Pg: 200 OK (amount, approvedAt)
     Pg ->> K: payment.events.confirmed (APPROVED)
     K ->> Pay: ConfirmedEventMessage 수신
-    Pay ->> Pay: two-phase lease + handleApproved
+    Pay ->> Pay: Kafka EOS + handleApproved
     Pay ->> K: payment.events.stock-committed
     K ->> Prod: StockCommittedEvent 수신
     Prod ->> Prod: dedupe + RDB 누적 차감
@@ -304,13 +306,13 @@ flowchart LR
 
 코레오그래피는 흐름의 권한을 분산시키는 대신 다음을 새로 만들어야 한다.
 
-|        비용        |                             이 프로젝트의 대응                              |
-|:----------------:|:-------------------------------------------------------------------:|
-|   흐름의 단일 시점 부재   |    각 서비스의 메시지 책임을 토픽 카탈로그로 명시 + 문서로 흐름 작성 (프로젝트 레포지토리 내 docs 관리)    |
-|   메시지 중복 / 손실    |   at-least-once 보장 + 소비자 측 멱등 (two-phase lease, RDB inbox dedupe)   |
-|      발행 보장       |              outbox 패턴 — 트랜잭션 커밋과 메시지 발행을 한 RDB 안에서 묶음              |
-|    분산 트레이스 단절    |              OTel + traceparent 가 Kafka 헤더에 자동 주입 / 추출              |
-| retry / 격리 정책 분산 | 각 서비스가 자기 layer 의 실패 모드만 책임 (payment 는 publish 실패 / pg 는 vendor 실패) |
+|        비용        |                                             이 프로젝트의 대응                                             |
+|:----------------:|:--------------------------------------------------------------------------------------------------:|
+|   흐름의 단일 시점 부재   |                   각 서비스의 메시지 책임을 토픽 카탈로그로 명시 + 문서로 흐름 작성 (프로젝트 레포지토리 내 docs 관리)                    |
+|   메시지 중복 / 손실    |            at-least-once 보장 + 소비자 측 멱등 (Kafka EOS, RDB inbox dedupe, RDB single layer)             |
+|      발행 보장       | outbox 패턴 (RDB 안에 발행 의도를 묶음) + Kafka EOS (consumer offset + send 를 Kafka tx 단위로 묶음) — 도메인 적정성으로 선택 |
+|    분산 트레이스 단절    |                             OTel + traceparent 가 Kafka 헤더에 자동 주입 / 추출                              |
+| retry / 격리 정책 분산 |                각 서비스가 자기 layer 의 실패 모드만 책임 (payment 는 publish 실패 / pg 는 vendor 실패)                 |
 
 ---
 
@@ -319,6 +321,6 @@ flowchart LR
 본 문서는 메시지 흐름과 발행·소비 책임을 다룬다.
 발행 보장 메커니즘(Outbox 패턴) / 중복 없는 소비(at-least-once + 멱등) / 분산 트레이스는 별도 문서를 참조한다.
 
-- [`outbox-pattern`](outbox-pattern) — payment / pg / stock 세 모델의 상태머신과 발행 보장 Worker
-- [`message-delivery-and-dedupe`](message-delivery-and-dedupe) — at-least-once + two-phase lease 멱등 소비 + DLQ 처리
+- [`outbox-pattern`](outbox-pattern) — payment / pg 두 모델의 상태머신과 발행 보장 Worker
+- [`message-delivery-and-dedupe`](message-delivery-and-dedupe) — at-least-once + 도메인별 멱등 소비 + DLQ 처리
 - [`trace-propagation`](trace-propagation) — OTel + Kafka 헤더 + 가상 스레드 컨텍스트 전파

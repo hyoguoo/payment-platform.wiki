@@ -1,5 +1,7 @@
 # 모놀리스에서 4서비스 MSA로
 
+> 🚧 **Phase 6 작업 중 — 일부 미반영**: 본 페이지 일부 결정 / 구현이 아직 코드와 정합 안 맞을 수 있다.
+
 > 결제 도메인을 단일 모놀리스에서 4개 비즈니스 서비스 + Eureka + Gateway 로 분해한 작업의 결정 사항을 정리한다.  
 > 분해 기준 / 토폴로지 / 서비스 간 통신 / 분리 비용을 다룬다.
 
@@ -194,10 +196,10 @@ JPA 는 `ddl-auto: validate` 로 schema ↔ Entity 일치만 검증한다.
 
 Redis 는 책임이 다른 두 인스턴스로 나뉜다.
 
-|      인스턴스      |                      책임                       |
-|:--------------:|:---------------------------------------------:|
-| `redis-dedupe` | 메시지 dedupe(payment / pg) + checkout 멱등성 store |
-| `redis-stock`  |         재고 선차감 캐시 (Lua 원자 DECR/INCR)          |
+|      인스턴스      |                      책임                      |
+|:--------------:|:--------------------------------------------:|
+| `redis-dedupe` | 메시지 dedupe(pg) + checkout 멱등성 store(payment) |
+| `redis-stock`  |         재고 선차감 캐시 (Lua 원자 DECR/INCR)         |
 
 ### 분리 사유
 
@@ -205,7 +207,7 @@ Redis 는 책임이 다른 두 인스턴스로 나뉜다.
 - 장애 도메인 격리 — dedupe 가 죽어도 재고 캐시는 살아있음(반대도 성립)
 - TTL 정책 분리 — dedupe 는 P8D(8일, ISO-8601 Duration), 재고 캐시는 TTL 미설정 (product RDB 의 미러, 부팅 시 시드)
 
-세부 사용 패턴(two-phase lease, Lua 스크립트, CACHE_DOWN 격리)은 별도 문서에서 다룬다.
+세부 사용 패턴(도메인별 멱등 소비, Lua 스크립트, CACHE_DOWN 격리)은 별도 문서에서 다룬다.
 
 ---
 
@@ -320,12 +322,12 @@ Prometheus metrics(`http_server_requests_seconds_count{uri="/api/v1/products/{id
 
 새로 만든 자산 중 다음은 본 문서 범위를 넘어 후속 위키에서 자세히 다룬다.
 
-- Outbox 상세 (payment / pg / stock 세 모델의 상태머신과 Worker)
+- Outbox 상세 (payment / pg 두 모델의 상태머신과 Worker)
     - → [outbox-pattern](outbox-pattern)
 - Dedupe 저장소 결정 룰 (왜 세 서비스가 다른 저장소를 쓰는가)
     - → [message-delivery-and-dedupe](message-delivery-and-dedupe) "소비 측 멱등" 섹션
-- two-phase lease 멱등 소비 (Redis SET NX EX 5분 → 처리 → SET XX EX 8일)
-    - → [message-delivery-and-dedupe](message-delivery-and-dedupe) "payment-service — two-phase lease" 섹션
+- payment-service Kafka EOS 멱등 소비 (KafkaTransactionManager + RDB 멱등 INSERT + sendOffsetsToTransaction)
+    - → [message-delivery-and-dedupe](message-delivery-and-dedupe) "payment-service — Kafka EOS" 섹션
 
 ---
 
@@ -334,6 +336,6 @@ Prometheus metrics(`http_server_requests_seconds_count{uri="/api/v1/products/{id
 분리 결과로 도입된 메시징 인프라는 후속 위키를 참조한다.
 
 - [event-driven-choreography](event-driven-choreography) — 토픽 카탈로그와 3자(payment / pg / product) 시퀀스
-- [outbox-pattern](outbox-pattern) — payment / pg / stock 세 모델의 상태머신과 발행 보장 Worker
-- [message-delivery-and-dedupe](message-delivery-and-dedupe) — at-least-once + two-phase lease 멱등 소비 + DLQ
+- [outbox-pattern](outbox-pattern) — payment / pg 두 모델의 상태머신과 발행 보장 Worker
+- [message-delivery-and-dedupe](message-delivery-and-dedupe) — at-least-once + 도메인별 멱등 소비 + DLQ
 - [trace-propagation](trace-propagation) — OTel + Kafka 헤더 + 가상 스레드 컨텍스트 전파

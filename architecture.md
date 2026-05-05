@@ -166,7 +166,6 @@ payment-service/src/main/java/com/hyoguoo/paymentplatform/payment/
 │   ├── PaymentEvent.java          # 결제 애그리게이트 — 상태 머신
 │   ├── PaymentOrder.java
 │   ├── PaymentOutbox.java         # outbox 도메인 모델
-│   ├── StockOutbox.java
 │   ├── PaymentHistory.java
 │   ├── RecoveryDecision.java
 │   └── enums/
@@ -179,12 +178,12 @@ payment-service/src/main/java/com/hyoguoo/paymentplatform/payment/
 │   │   └── out/                   # 출력 포트 — 도메인 → 인프라 의존성 역전
 │   │       ├── PaymentEventRepository.java
 │   │       ├── PaymentOutboxRepository.java
-│   │       ├── EventDedupeStore.java       # Redis dedupe 포트
+│   │       ├── EventDedupeStore.java       # RDB dedupe 포트 (멱등 INSERT)
 │   │       ├── IdempotencyStore.java       # checkout 멱등성
 │   │       ├── StockCachePort.java         # 재고 선차감 캐시
 │   │       └── messaging/                  # Kafka 발행 포트
 │   ├── usecase/
-│   │   ├── PaymentConfirmResultUseCase.java   # 결과 메시지 처리 (two-phase lease)
+│   │   ├── PaymentConfirmResultUseCase.java   # 결과 메시지 처리 (Kafka EOS)
 │   │   ├── PaymentTransactionCoordinator.java # @Transactional 경계 정의
 │   │   ├── PaymentCommandUseCase.java
 │   │   ├── PaymentLoadUseCase.java
@@ -194,7 +193,6 @@ payment-service/src/main/java/com/hyoguoo/paymentplatform/payment/
 │   ├── service/
 │   │   ├── OutboxAsyncConfirmService.java     # confirm 오케스트레이터
 │   │   ├── OutboxRelayService.java            # outbox claim → 발행
-│   │   ├── StockOutboxRelayService.java
 │   │   └── PaymentReconciler.java             # IN_PROGRESS 복구 스캐너
 │   └── messaging/
 │       └── PaymentTopics.java                 # 토픽명 상수
@@ -203,14 +201,15 @@ payment-service/src/main/java/com/hyoguoo/paymentplatform/payment/
 │   ├── entity/                         # JPA Entity
 │   ├── repository/                     # JPA Repository 구현 (출력 포트 어댑터)
 │   ├── messaging/
-│   │   ├── publisher/                  # KafkaMessagePublisher / StockOutboxKafkaPublisher
-│   │   └── consumer/                   # ConfirmedEventConsumer
+│   │   ├── publisher/                  # KafkaMessagePublisher
+│   │   ├── consumer/                   # ConfirmedEventConsumer (KafkaTransactionManager)
+│   │   └── config/                     # KafkaTransactionManager / DefaultErrorHandler + DLT
 │   ├── adapter/http/feign/             # ProductFeignClient / UserFeignClient (CLIENT-SIDE-LB Phase B)
 │   ├── cache/                          # StockCacheRedisAdapter
-│   ├── dedupe/                         # EventDedupeStoreRedisAdapter (two-phase lease)
+│   ├── dedupe/                         # JdbcEventDedupeStore (payment_event_dedupe 테이블)
 │   ├── idempotency/                    # IdempotencyStoreRedisAdapter
-│   ├── scheduler/                      # OutboxWorker / StockOutboxWorker / PaymentScheduler
-│   ├── listener/                       # OutboxImmediateEventHandler / StockOutboxImmediateEventHandler (AFTER_COMMIT)
+│   ├── scheduler/                      # OutboxWorker / PaymentScheduler
+│   ├── listener/                       # OutboxImmediateEventHandler (AFTER_COMMIT)
 │   ├── aspect/                         # DomainEventLoggingAspect / PaymentStatusMetricsAspect (AOP 구현)
 │   └── metrics/                        # Micrometer 메트릭 등록
 │

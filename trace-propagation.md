@@ -1,5 +1,7 @@
 # 분산 트레이싱 — OTel + Kafka + 가상 스레드 컨텍스트 전파
 
+> 🚧 **Phase 6 작업 중 — 일부 미반영**: 본 페이지 일부 결정 / 구현이 아직 코드와 정합 안 맞을 수 있다.
+
 > 결제 confirm 한 건은 5개 서비스(gateway / payment / pg / product / user)와 Kafka 토픽 3종 위를 흐른다.
 > 이 모든 hop 에서 같은 traceparent 가 메시지 / 로그 / 외부 호출에 동행해야 사고 재구성이 가능하다.
 > 본 문서는 그 전파 경계와 끊기는 회귀를 막는 메커니즘을 다룬다.
@@ -85,6 +87,29 @@ flowchart LR
 
 ---
 
+## 로그 측 — Promtail + Loki, 그리고 ThreadLocal 이 둘인 이유
+
+위 표의 마지막 칸 "MDC → Loki 적재" 가 한 줄이지만, 그 사이에는 두 컴포넌트가 있다.
+
+- **Promtail** — 각 컨테이너 stdout 을 따라다니며 `traceId:` 를 라벨로 뽑아 Loki 로 push 하는 **전송 에이전트**
+- **Loki** — 받은 로그를 라벨로 인덱싱해 Grafana 에서 **보여주는 백엔드**
+
+즉 MDC 의 traceid 는 stdout → Promtail → Loki 를 거쳐 Grafana 의 로그 화면에 도달한다.
+
+### ThreadLocal 에 두 개 값을 관리 하는 이유
+
+각 백엔드가 자기만 보는 ThreadLocal 이 따로 있기 때문이다.
+
+|          백엔드 (화면)          |  보는 ThreadLocal  |                                                어떻게 읽는가                                                 |
+|:--------------------------:|:----------------:|:------------------------------------------------------------------------------------------------------:|
+|  **Loki** (Grafana Logs)   |     **MDC**      | LogFmt 가 MDC 의 traceid 를 stdout 라인에 찍고, Promtail 이 그 텍스트에서 정규식으로 추출해 Loki 라벨로 박는다. OTel Context 는 안 본다 |
+| **Tempo** (Grafana Traces) | **OTel Context** |                   OTel SDK exporter 가 OTel Context 의 traceparent 를 그대로 OTLP 로 전송한다.                    |
+
+한 쪽 ThreadLocal 만 챙기면 그 짝의 백엔드 화면만 traceid 가 차고, 다른 쪽 화면은 비어버려 같은 결제 한 건의 로그와 트레이스를 같은 traceid 로 묶을 수 없다.
+이게 가상 스레드 / in-memory channel 경계에서 두 컨텍스트를 **함께** 캡처 / 복원해야 하는 이유다.
+
+---
+
 ## 전파 경계 — 어디서 끊길 위험이 있는가
 
 분산 트레이스는 스레드 경계 / 메시지 큐 / 외부 호출에서 끊긴다.
@@ -163,11 +188,10 @@ public final class ContextAwareVirtualThreadExecutors {
 
 ### 프로젝트 내 이중 래핑이 적용된 곳
 
-|                위치                 |                                                          사용 목적                                                          |
-|:---------------------------------:|:-----------------------------------------------------------------------------------------------------------------------:|
-| `AsyncConfig.outboxRelayExecutor` | `@Async("outboxRelayExecutor")` 가 사용하는 VT executor — `OutboxImmediateEventHandler` / `StockOutboxImmediateEventHandler` |
-|       `OutboxWorker` 병렬 처리        |                                               폴링 폴백 Worker가 배치 처리 시 직접 사용                                               |
-|     `StockOutboxWorker` 병렬 처리     |                                                          동일 패턴                                                          |
+|                위치                 |                                       사용 목적                                        |
+|:---------------------------------:|:----------------------------------------------------------------------------------:|
+| `AsyncConfig.outboxRelayExecutor` | `@Async("outboxRelayExecutor")` 가 사용하는 VT executor — `OutboxImmediateEventHandler` |
+|       `OutboxWorker` 병렬 처리        |                            폴링 폴백 Worker가 배치 처리 시 직접 사용                             |
 
 ThreadLocal 두 곳을 모두 챙겨야 traceparent 가 끊기지 않는다.
 한쪽만 챙기면 로그의 traceid 와 OTel 트레이스의 traceId 가 일치하지 않아 Loki ↔ Tempo 교차 조회가 깨진다.

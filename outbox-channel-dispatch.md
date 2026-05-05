@@ -1,52 +1,10 @@
 # Outbox 채널 디스패치 — pg-service 패턴 B 상세
 
+> 🚧 **Phase 6 작업 중 — 일부 미반영**: 본 페이지 일부 결정 / 구현이 아직 코드와 정합 안 맞을 수 있다.
+
 > [Outbox 패턴](outbox-pattern) 의 즉시 발행 entry point 중 패턴 B (In-memory channel) 의 상세 메커니즘을 다룬다.  
 > Kafka consumer 스레드와 outbox 발행 Worker를 `BlockingQueue` 로 분리하면서,  
 > 분리 과정에서 OTel / MDC 컨텍스트가 끊기지 않도록 명시적으로 캡처·복원하는 구조가 핵심이다.
-
----
-
-## 메시지 생명주기
-
-채널 디스패치는 Kafka consumer 와 publisher 사이를 in-memory 큐로 분리한다.
-한 메시지가 broker 에서 들어와 다시 broker 로 publish 되기까지의 정상 흐름은 5단계이며, 어느 단계에서 죽어도 RDB `pg_outbox` 가 SoT 라 폴링 폴백이 회수한다.
-
-```mermaid
-sequenceDiagram
-    participant Broker as Kafka broker
-    participant Consumer as consumer thread
-    participant DB as RDB (pg_inbox + pg_outbox)
-    participant Channel as PgOutboxChannel
-    participant Worker as PgOutboxImmediateWorker (VT × N)
-    participant Relay as relayExecutor (VT)
-    participant Polling as PgOutboxPollingWorker
-    Note over Broker,Relay: 정상 경로
-    Broker ->> Consumer: ① poll() — 메시지 수신
-    Consumer ->> DB: ② pg_inbox 처리 + pg_outbox INSERT
-    DB -->> Consumer: 트랜잭션 commit
-    Consumer ->> Channel: ③ AFTER_COMMIT → OutboxJob offer<br/>(outboxId + OTel/MDC 캡처본)
-    Consumer ->> Broker: offset commit (consumer 즉시 다음 poll)
-    Worker ->> Channel: ④ take()
-    Worker ->> Relay: submit(relayWithContext)
-    Relay ->> Relay: OTel/MDC 복원
-    Relay ->> Broker: ⑤ KafkaTemplate.send().get(timeout)
-    Broker -->> Relay: ack
-    Relay ->> DB: pg_outbox.processed_at 마킹
-    Note over DB,Polling: 폴백 경로 — ③~⑤ 어느 곳에서 죽거나 마킹 전 실패 시
-    Polling ->> DB: ⑥ ≤ 2s 주기 스캔<br/>(processed_at IS NULL<br/>AND available_at ≤ NOW)
-    DB -->> Polling: 미처리 row
-    Polling ->> Relay: relay(id) 직접 호출 → ⑤ 와 동일 흐름 반복
-```
-
-| 단계 |     이름      | 정상 동작                                                                      | 실패 시                                                            |
-|:--:|:-----------:|:---------------------------------------------------------------------------|:----------------------------------------------------------------|
-| ①  | consumer 수신 | broker `poll()`                                                            | Kafka 자체가 재전송                                                   |
-| ②  |   RDB 진입    | `pg_inbox` 처리 + `pg_outbox` INSERT 트랜잭션 commit                             | 트랜잭션 롤백 → consumer 가 재처리                                        |
-| ③  |    채널 적재    | `AFTER_COMMIT` 이벤트가 `OutboxJob` 을 채널에 offer — consumer 는 즉시 다음 `poll()`    | 적재 실패 / 채널 휘발 → RDB row 는 남아 폴링이 회수                             |
-| ④  |  Worker 인계  | VT Worker 가 `take()` → `relayExecutor` 에 submit                            | 워커 크래시 → 채널이 잃은 항목도 RDB 에서 폴링이 회수                               |
-| ⑤  |   발행 + 종결   | OTel/MDC 복원 → `KafkaTemplate.send().get(timeout)` → 성공 시 `processed_at` 마킹 | send 실패 / 마킹 전 크래시 → `processed_at` 미기록 → 폴링이 재시도 (4회 초과 시 DLQ) |
-
-`PgOutboxPollingWorker` 가 `processedAt IS NULL AND availableAt <= NOW` 조건으로 ≤ 2s 주기마다 미처리 row 를 회수한다.
 
 ---
 
@@ -140,58 +98,6 @@ flowchart LR
 
 ---
 
-## 단계별 상세 흐름
-
-### 1단계 — offer (consumer 스레드)
-
-Kafka consumer 스레드가 `pg_inbox` 처리 + `pg_outbox` INSERT 트랜잭션을 커밋한 직후 `PgOutboxChannel` 에 `OutboxJob` 을 적재한다.
-
-### OutboxJob 필드
-
-|                          필드                          | 의미                                                                             |
-|:----------------------------------------------------:|:-------------------------------------------------------------------------------|
-|                  `outboxId` (Long)                   | 발행할 `pg_outbox` row 의 PK. Worker 가 이 id 로 RDB 에서 페이로드를 조회                      |
-|  `otelContext` (`io.opentelemetry.context.Context`)  | 현재 스레드의 OTel Context. W3C `traceparent` 식별자가 들어있는 객체를 `Context.current()` 로 캡처 |
-| `snapshot` (`io.micrometer.context.ContextSnapshot`) | MDC 등 ThreadLocal 컨텍스트의 스냅샷. `traceid` / `spanid` 같은 로그용 키도 포함                 |
-
-### 2단계 — take (Worker 스레드)
-
-`PgOutboxImmediateWorker` (가상 스레드 consumer loop) 가 `channel.take()` 로 `OutboxJob` 을 가져온다.
-큐가 비어있으면 워커 스레드는 그 자리에서 멈춰 새 항목이 들어올 때까지 기다린다.
-
-이 시점 Worker 스레드의 ThreadLocal은 비어있기 때문에, `OutboxJob` 안의 컨텍스트로 덮어쓴다.
-
-```java
-private void relayWithContext(OutboxJob job) {
-    try (
-            ContextSnapshot.Scope mdcScope = job.snapshot().setThreadLocals();
-            Scope otelScope = job.otelContext().makeCurrent()
-    ) {
-        relay(job.outboxId());
-    }
-}
-```
-
-- `setThreadLocals()` — Micrometer 가 캡처한 모든 ThreadLocal 을 Worker 스레드에 복원 (MDC 의 `traceid`, `spanid` 등)
-- `makeCurrent()` — OTel Context 를 Worker 스레드의 현재 컨텍스트로 활성화
-- 블록 종료 시 — try-with-resources 가 두 Scope 를 자동으로 닫음
-    - Worker 스레드의 ThreadLocal 이 다시 비워져 다음 take 가 깨끗한 상태에서 시작
-
-### 3단계 — 발행 + 종결 (복원된 컨텍스트 안에서)
-
-복원된 컨텍스트 안에서 `PgOutboxRelayService.relay(id)` 가 outbox row 를 조회해 `KafkaTemplate.send` 를 호출하고,
-성공 시 `processed_at` 을 마킹해 RDB 에 저장한다.
-
-- 조회 시 row 없거나 `processedAt != null` 이면 no-op (이미 처리됨)
-- `availableAt > now` 면 skip (지연 발행 대기 시각 미도달)
-- `send` 실패 시 예외 전파 + row 미갱신 → 다음 폴링이 재시도
-- 성공 시 `outbox.markProcessed(now)` + `repository.save()` 로 `processed_at` 기록
-
-`spring.kafka.template.observation-enabled=true` 설정 덕에 OTel Context 의 `traceparent` 가 Kafka 메시지 헤더에 자동 주입된다.
-다음 hop 의 consumer 가 같은 traceId 로 처리를 이어간다.
-
----
-
 ## 장애 / 폴백 시나리오
 
 채널은 fast-path, RDB `pg_outbox`를 SoT (Source of Truth)로 사용한다.
@@ -205,7 +111,9 @@ private void relayWithContext(OutboxJob job) {
 | Kafka publish 실패  |  take 성공, send 예외   | `processedAt` 미기록 → 같은 row 가 다음 폴링에서 재발행, 4회 초과 시 DLQ                                   |   폴링 주기 1회 (≤ 2s)    |
 | PG 5xx self-retry | take 후 self-publish | `pg_outbox.available_at` 에 backoff 시각 박힘 → 그 시각 이후 폴링이 픽업                               | `available_at` 까지 대기 |
 
-### 관련 설정
+---
+
+## 관련 설정
 
 |                      키                       | 기본값  | 의미                                                 |
 |:--------------------------------------------:|:----:|:---------------------------------------------------|

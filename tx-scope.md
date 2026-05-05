@@ -5,7 +5,9 @@
 > ⚠️ **Phase 2 시점 — 이후 변경**: 이 문서는 Phase 2에서 트랜잭션 분리의 동기와 결과를 다룬다.  
 > Phase 5 (비동기 Outbox) → Phase 6 (MSA + Kafka 양방향) 으로 전면 진화했다.  
 > 현재 시스템에서는 HTTP 스레드가 PG API를 직접 호출하지 않으며, payment-service 의 Outbox 가 Kafka 토픽으로 발행 / pg-service 가 외부 PG 호출을 격리 처리한다.  
-> Outbox 3 모델은 [outbox-pattern](outbox-pattern), 토폴로지는 [architecture](architecture) 참고.
+> Outbox 모델은 [outbox-pattern](outbox-pattern),
+> 메시지 전달·소비 멱등은 [message-delivery-and-dedupe](message-delivery-and-dedupe),
+> 토폴로지는 [architecture](architecture) 참고.
 
 ---
 

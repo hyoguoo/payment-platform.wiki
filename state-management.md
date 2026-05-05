@@ -26,7 +26,7 @@ Phase 5에서 동기 결제 처리 구조를 비동기 Outbox 아키텍처로 �
 - `RecoveryDecision` 값 객체로 복구 결정 로직 집중
 - `getStatusByOrderId` 선행 조회 패턴 도입
 - 격리 전 최종 확인(한도 소진 직전 getStatus 1회 재호출)
-- 재고 복구 가드(보상 TX 실행 전 이중 조건 검사)
+- 재고 복구 가드(보상 TX 실행 전 결제 이벤트 종결 여부 검사)
 
 ---
 
@@ -210,24 +210,22 @@ PG 상태 조회 자체가 실패한 경우를 처리한다.
 
 ## 재고 복구 가드
 
-보상 TX는 재고를 복구하는 되돌릴 수 없는 작업이므로, 실행 전에 데이터가 정상 상태인지 이중 조건 가드로 확인한다.
+보상 TX는 재고를 복구하는 되돌릴 수 없는 작업이므로, 실행 전에 결제 이벤트가 비종결인지 한 번 더 확인한다.
+**재고 복구 트리거는 결제 이벤트 상태 하나뿐이다** — Outbox 상태는 Worker 선점·재시도 스케줄링용 운영 장치이며 재고 복구 판정에는 쓰지 않는다.
 
-- 정상 흐름에서는 IN_FLIGHT 원자 선점이 중복 진입을 원천 차단
-- 비정상 데이터(타임아웃 복구 후 상태 불일치 등)가 보상 TX까지 도달했을 때 재고를 함부로 건드리지 않기 위한 안전망
+비정상 데이터(타임아웃 복구 후 상태 불일치, 서버 크래시 후 재진입 등)가 보상 TX까지 도달했을 때 재고를 함부로 건드리지 않기 위한 안전망이다.
 
 ```mermaid
 flowchart TD
     classDef check fill: #FEF9E7,color: #7D6608,stroke: #F1C40F
     classDef skip fill: #F5F5F5,color: #616161,stroke: #9E9E9E
     classDef exec fill: #FADBD8,color: #7B241C,stroke: #E74C3C
-    A["보상 TX 진입"] --> C{"1. Outbox가 IN_FLIGHT인가?"}:::check
+    A["보상 TX 진입"] --> C{"PaymentEvent가 비종결인가?"}:::check
     C -- " NO " --> D["재고 복구 건너뜀"]:::skip
-    C -- " YES " --> E{"2. PaymentEvent가 비종결인가?"}:::check
-    E -- " NO " --> D
-    E -- " YES " --> F["재고 복구 수행\n+ Outbox → FAILED\n+ PaymentEvent → FAILED"]:::exec
+    C -- " YES " --> F["재고 복구 수행\n+ Outbox → FAILED\n+ PaymentEvent → FAILED"]:::exec
 ```
 
-TX 시작 시점에 Outbox와 PaymentEvent를 DB에서 다시 조회하여, 두 조건 모두 충족할 때만 재고를 복구한다.
+TX 시작 시점에 PaymentEvent를 DB에서 다시 조회하여, 비종결일 때만 재고를 복구한다.
 
 ---
 
@@ -359,15 +357,15 @@ WHERE order_id = :orderId
 
 ## 설계 결정 요약
 
-| 결정                                    | 이유                                                  |
-|---------------------------------------|-----------------------------------------------------|
-| `UNKNOWN` → `RETRYING` 상태 변경          | "알 수 없는 상태"가 아닌 "재시도 대기 중"이라는 의미를 명확히 부여            |
-| `QUARANTINED` 상태 추가                   | 한도 소진 후 판단 불가 시 자동 복구에서 영구 이탈, 관리자 개입 유도            |
-| `RecoveryDecision` 값 객체               | 모든 복구 분기를 한 곳에 집중, Spring 의존 없이 순수 테스트 가능           |
-| `getStatusByOrderId` 선행 조회            | 무조건 승인 재요청 대신 PG 상태를 먼저 확인하여 불필요한 중복 요청 제거          |
-| 격리 전 최종 확인                            | 한도 소진 직전 성공 가능성을 마지막으로 확인, 성공 건의 오격리 방지             |
-| 재고 복구 가드 (이중 조건 검사)                   | 동시성 경합에서 재고 이중 복구 차단, 타임아웃 복구 후 상태 불일치 안전망          |
-| `RetryPolicy` 도메인 레코드 분리              | 정책 변경 시 코드 수정 없이 설정으로 제어; 테스트에서 정책 교체 용이            |
-| `nextRetryAt` DB 기록                   | 서버 재시작 후에도 백오프 간격 유지; 폴링 쿼리로 조기 처리 방지               |
-| 재시도는 OutboxWorker 전용                  | ImmediateWorker 채널에 재push하면 `nextRetryAt` 우회 위험     |
-| claimToInFlight에도 `nextRetryAt` 조건 추가 | race condition에서 findPendingBatch 필터만으로는 불완전, 이중 방어 |
+| 결정                                    | 이유                                                           |
+|---------------------------------------|--------------------------------------------------------------|
+| `UNKNOWN` → `RETRYING` 상태 변경          | "알 수 없는 상태"가 아닌 "재시도 대기 중"이라는 의미를 명확히 부여                     |
+| `QUARANTINED` 상태 추가                   | 한도 소진 후 판단 불가 시 자동 복구에서 영구 이탈, 관리자 개입 유도                     |
+| `RecoveryDecision` 값 객체               | 모든 복구 분기를 한 곳에 집중, Spring 의존 없이 순수 테스트 가능                    |
+| `getStatusByOrderId` 선행 조회            | 무조건 승인 재요청 대신 PG 상태를 먼저 확인하여 불필요한 중복 요청 제거                   |
+| 격리 전 최종 확인                            | 한도 소진 직전 성공 가능성을 마지막으로 확인, 성공 건의 오격리 방지                      |
+| 재고 복구 가드 (결제 이벤트 종결 검사)               | 결제 이벤트 비종결일 때만 재고를 복구하여, 동시성 경합·타임아웃 복구 후 상태 불일치에서도 이중 복구 차단 |
+| `RetryPolicy` 도메인 레코드 분리              | 정책 변경 시 코드 수정 없이 설정으로 제어; 테스트에서 정책 교체 용이                     |
+| `nextRetryAt` DB 기록                   | 서버 재시작 후에도 백오프 간격 유지; 폴링 쿼리로 조기 처리 방지                        |
+| 재시도는 OutboxWorker 전용                  | ImmediateWorker 채널에 재push하면 `nextRetryAt` 우회 위험              |
+| claimToInFlight에도 `nextRetryAt` 조건 추가 | race condition에서 findPendingBatch 필터만으로는 불완전, 이중 방어          |

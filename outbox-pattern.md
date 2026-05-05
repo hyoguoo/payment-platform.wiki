@@ -1,8 +1,12 @@
 # Transactional Outbox 패턴
 
+> 🚧 **Phase 6 작업 중 — 일부 미반영**: 본 페이지 일부 결정 / 구현이 아직 코드와 정합 안 맞을 수 있다.
+
 > RDB 변경과 Kafka 메시지 발행을 같은 트랜잭션으로 묶어야 한다.  
 > 둘을 한 분산 트랜잭션에 묶지 않고, 발행 의도를 같은 RDB 의 outbox row 로 적어두고 Worker가 발행을 보장하는 패턴을 사용한다.  
-> 본 프로젝트의 세 outbox 모델(payment / pg / stock) 과 발행 메커니즘을 다룬다.
+> 본 프로젝트의 두 outbox 모델(payment / pg) 과 발행 메커니즘을 다룬다.  
+> 발행 보장의 다른 변형(payment-service confirmed → stock-committed 의 Kafka EOS) 은 [
+`message-delivery-and-dedupe`](message-delivery-and-dedupe) 에서 다룬다.
 
 ---
 
@@ -52,17 +56,16 @@ sequenceDiagram
 
 ---
 
-## 세 모델 — 도메인 요구별 모델 정밀도
+## 두 모델 — 도메인 요구별 모델 정밀도
 
-이 프로젝트에는 outbox 가 세 개 있다.
+이 프로젝트에는 outbox 가 두 개 있다.
 
 |        모델        |       위치        |                                                발행 토픽                                                 |                          특징                          |
 |:----------------:|:---------------:|:----------------------------------------------------------------------------------------------------:|:----------------------------------------------------:|
 | `payment_outbox` | payment-service |                                      `payment.commands.confirm`                                      | 4상태 머신 (PENDING / IN_FLIGHT / DONE / FAILED) + 선점 방식 |
 |   `pg_outbox`    |   pg-service    | `payment.commands.confirm` (self-loop) / `payment.events.confirmed` / `payment.commands.confirm.dlq` |     processedAt + availableAt + self-loop retry      |
-|  `stock_outbox`  | payment-service |                                   `payment.events.stock-committed`                                   |                 pg_outbox 컬럼 + 단순 사용                 |
 
-각 모델의 자세한 메커니즘은 아래 전용 섹션에서 다루며, 마지막 [세 모델 비교 — 메커니즘 요약](#세-모델-비교--메커니즘-한눈에) 표에서 한눈에 비교한다.
+각 모델의 자세한 메커니즘은 아래 전용 섹션에서 다루며, 마지막 [두 모델 비교 — 메커니즘 요약](#두-모델-비교--메커니즘-한눈에) 표에서 한눈에 비교한다.
 
 ---
 
@@ -93,8 +96,22 @@ stateDiagram-v2
 ### 핵심 동작
 
 - `PENDING → IN_FLIGHT` 는 atomic UPDATE 로 단 한 Worker만 선점 보장
-- 발행이 실패하면 IN_FLIGHT 가 유지되고, 일정 시간 후 타임아웃 복구가 retry 카운트 +1 과 다음 재시도 시각 재설정과 함께 PENDING 복귀
-- retry 한도를 넘으면 FAILED 로 종결
+- 발행 실패는 TX 롤백으로 PENDING 유지 → 다음 cycle 재시도. worker 가 IN_FLIGHT 로 잡고 죽으면 일정 시간 이후 타임아웃 회수가 백오프 적용해 PENDING 으로 되돌림
+- 결제 명령은 무조건 발행돼야 하므로 자동 FAILED 종결은 사실상 도달하지 않는다 — retry 카운트는 백오프 강도 조절과 운영 알람용으로 고려 중
+
+### 발행 흐름
+
+```mermaid
+flowchart LR
+    Insert[confirm TX 내 payment_outbox INSERT status=PENDING]
+    Insert --> Worker[OutboxWorker / AFTER_COMMIT claim -> IN_FLIGHT]
+    Worker --> Pub[Kafka 발행]
+    Pub -->|성공| Done[toDone: status=DONE]
+    Pub -->|실패| Rollback[TX 롤백 -> PENDING, 다음 cycle 재시도]
+    Worker -.->|worker 죽음| Stuck[IN_FLIGHT 타임아웃 초과]
+    Stuck --> Recover[타임아웃 회수: 백오프 적용 후 PENDING]
+    Recover --> Worker
+```
 
 ---
 
@@ -121,55 +138,44 @@ pg-service 의 outbox 는 self-loop retry 의 시간 지연 발행이 핵심으�
 - `payment.events.confirmed` — PG 결과 회신
 - `payment.commands.confirm.dlq` — 재시도 한도 초과 격리
 
-### 발행 흐름
+### 발행 흐름 — 전체 사이클
 
 ```mermaid
-flowchart LR
-    Insert[confirm TX 내 pg_outbox INSERT availableAt=now]
-    Insert --> Worker[PgOutboxImmediateWorker availableAt <= now 픽업]
-    Worker --> Pub[Kafka 발행]
-    Pub -->|성공| Mark[processedAt = now]
-    Pub -->|retryable 실패| Reschedule[availableAt = now + backoff attempt+1]
-    Reschedule --> Worker
+flowchart TD
+    K1[결제 명령 토픽 수신]
+    K1 --> Consume[중복 검사 + PG 처리 진입 마킹]
+    Consume --> Vendor[PG 벤더 호출]
+    Vendor --> Result{결과}
+    Result -->|성공 / 확정 실패| InsertResult[outbox 적재<br/>결제 결과 토픽]
+    Result -->|retryable, attempt < 한도| InsertRetry[재시도 명령 적재<br/>잠시 후 같은 결제를 다시 PG 호출하기로 예약]
+    Result -->|retryable, attempt ≥ 한도| InsertDlq[outbox 적재<br/>결제 명령 DLQ 토픽]
+    InsertResult --> PubResult[Kafka 결제 결과 발행]
+    InsertRetry --> PubRetry[예약 시각 지난 후 발행<br/>같은 결제를 자기 자신에게 다시 명령]
+    InsertDlq --> PubDlq[Kafka DLQ 발행]
+    PubRetry -.->|self - loop| K1
 ```
+
+self-loop retry 는 같은 row 의 발행 시각 갱신이 아니라 **새 row 적재 + 자기 자신이 다시 소비**다.
+retry 카운트는 메시지 헤더 `attempt` 에 동행해 다음 처리 때 그대로 사용된다.
 
 ---
 
-## stock_outbox — pg_outbox 동격 구조 + 단순 사용
+## stock-committed 발행은 outbox 가 아니다 — Kafka EOS
 
-재고 확정 통지(`payment.events.stock-committed`) 는 단방향 사실 전파다.
-테이블 구조는 `pg_outbox` 와 같지만, retry 부담이 없어 `processedAt` 한 컬럼만 의미를 갖는다.
+재고 확정 통지(`payment.events.stock-committed`) 는 outbox 패턴이 아니라 Kafka EOS 로 발행한다.
+payment-service confirmed consumer 의 RDB 변경과 같은 Kafka 트랜잭션 단위로 묶이며, 자세한 동작은 [
+`message-delivery-and-dedupe`](message-delivery-and-dedupe) 의 payment-service 섹션을 참조한다.
 
-### 발행 entry point — 두 개
-
-|            Entry point             |                            트리거                            |                역할                |
-|:----------------------------------:|:---------------------------------------------------------:|:--------------------------------:|
-| `StockOutboxImmediateEventHandler` | `@TransactionalEventListener(AFTER_COMMIT)` + `@Async` VT |      정상 경로 — 트랜잭션 커밋 직후 발행       |
-|        `StockOutboxWorker`         |                   `@Scheduled` (기본 5초)                    | 폴링 폴백 — 즉시 경로 실패 / Worker 크래시 회복 |
-
-두 entry point 모두 `relay(outboxId)` 단일 키로 진입한다.
-`processedAt != null` 체크 한 줄이 중복 진입의 멱등성을 보장하므로 `payment_outbox` 같은 4상태 머신이 필요 없다.
-
-### 발행 흐름
-
-```mermaid
-flowchart LR
-    Pay[handleApproved TX 내 stock_outbox INSERT]
-    Pay --> Listen[StockOutboxImmediateEventHandler AFTER_COMMIT]
-    Listen --> Relay[StockOutboxRelayService.relay]
-    Relay --> Check{processedAt != null}
-    Check -->|이미 처리됨| Skip[no-op]
-    Check -->|미처리| Pub[Kafka 발행]
-    Pub --> Mark[markProcessed now]
-```
+> 도메인 룰: 발행 후속에 외부 부수효과(PG 벤더 호출 등) 가 없고 RDB 변경 + Kafka 발행만 있는 경로는 Kafka EOS 가 정합. outbox 와 EOS 는 발행 보장의 두 변형이며 도메인 요구로
+> 선택한다.
 
 ---
 
 ## 즉시 발행 + 폴링 폴백 — 두 entry point 패턴
 
-세 outbox 모두 두 가지 발행 entry point 를 갖지만, 즉시 경로의 메커니즘은 두 갈래로 갈린다.
+두 outbox 모두 두 가지 발행 entry point 를 갖지만, 즉시 경로의 메커니즘은 서로 다르다.
 
-### 패턴 A — AFTER_COMMIT 리스너 (payment_outbox / stock_outbox)
+### 패턴 A — AFTER_COMMIT 리스너 (payment_outbox)
 
 ```mermaid
 flowchart LR
@@ -205,11 +211,10 @@ flowchart LR
 
 ### 폴링 폴백 주기
 
-|                Worker                 | 기본 주기  |
-|:-------------------------------------:|:------:|
-|   `OutboxWorker` (payment-service)    | 5000ms |
-| `StockOutboxWorker` (payment-service) | 5000ms |
-| `PgOutboxPollingWorker` (pg-service)  | 2000ms |
+|                Worker                | 기본 주기  |
+|:------------------------------------:|:------:|
+|   `OutboxWorker` (payment-service)   | 5000ms |
+| `PgOutboxPollingWorker` (pg-service) | 2000ms |
 
 pg-service 만 짧은 이유는 self-loop retry 로 메시지가 시간 축에 분산되어 있어 즉시 발행 실패 시 빨리 회수해야 하기 때문이다.
 두 패턴 모두 정상 환경에서는 즉시 경로가 일하고, 서버 장애 상황을 제외하면 폴링은 거의 발생하지 않는다.
@@ -257,14 +262,12 @@ Worker가 IN_FLIGHT 로 선점한 직후 프로세스가 죽으면, row 는 IN_F
 UPDATE payment_outbox
 SET status = 'PENDING'
 WHERE status = 'IN_FLIGHT'
-  AND in_flight_at < NOW() - INTERVAL N MINUTE
+  AND in_flight_at < NOW() - INTERVAL N SECOND
 ```
 
-기본값은 5분으로, 한 Worker가 5분 안에 발행을 끝내지 못하면 다른 Worker가 PENDING 으로 되돌려 재발행한다.
-
-- Worker 크래시 / 강제 종료 시 자동 회복
-- Kafka producer 가 broker 응답을 못 받고 멈춰도 자동 회복
-- 5분 타임아웃을 길게 잡으면 중복 발행 가능성이 줄지만 회복도 느려짐 — 트레이드오프
+짧은 타임아웃(수십 초) 으로 worker 크래시 / broker ack 미수신을 빠르게 회수한다.
+타임아웃이 짧으면 worker A 의 정상 발행 도중 worker B 가 끼어들어 중복 발행할 위험이 있지만,
+컨슈머에서 멱등성을 보장하여 중복 발행은 컨슈머에서 흡수된다.
 
 ---
 
@@ -281,7 +284,7 @@ flowchart LR
     Wait -->|ack 실패 / 타임아웃| Throw[예외 전파 outbox 롤백 / 재시도]
 ```
 
-발행 코드 4지점 모두 같은 패턴이다.
+두 발행 지점 모두 같은 패턴이다.
 
 ```java
 void example() {
@@ -289,16 +292,14 @@ void example() {
 }
 ```
 
-|                            위치                            |        역할         |
-|:--------------------------------------------------------:|:-----------------:|
-|      `payment-service` `KafkaMessagePublisher.send`      | payment_outbox 발행 |
-|    `payment-service` `StockOutboxKafkaPublisher.send`    |  stock_outbox 발행  |
-| `payment-service` `PaymentConfirmDlqKafkaPublisher.send` |  결과 처리 영구 실패 격리   |
-|           `pg-service` `PgEventPublisher.send`           |   pg_outbox 발행    |
+|                       위치                       |        역할         |
+|:----------------------------------------------:|:-----------------:|
+| `payment-service` `KafkaMessagePublisher.send` | payment_outbox 발행 |
+|      `pg-service` `PgEventPublisher.send`      |   pg_outbox 발행    |
 
-`.get(timeout)` 을 빼면 Worker 는 broker 가 못 받았어도 outbox 를 DONE 으로 전이시키므로 메시지 유실 경로가 열린다.
-대기에 진입한 뒤 timeout 초과 / ack 실패 / broker 다운 어느 경우든 예외가 전파되어 트랜잭션이 롤백되거나 다음 폴링 cycle 에서 재시도되므로,
-**at-least-once 의 핵심 장치**가 된다.
+broker ack 수신 후에만 outbox 를 발행 완료로 마킹하도록 진행했다.
+만약 `.get(timeout)` 을 생략하면 ack 도 받기 전에 outbox 가 DONE 으로 전이되어 broker 가 받지 않은 메시지가 발행 완료로 기록될 수 있다.
+ack 실패 / 타임아웃 / broker 다운 어느 경우든 예외가 트랜잭션을 롤백시키거나 다음 폴링 cycle 에서 재시도되므로 **at-least-once 의 핵심 장치**다.
 
 ### 가상 스레드 시너지
 
@@ -321,16 +322,16 @@ Java 24/25 에서 `synchronized` pinning 이 상당 부분 해소되어 향후 �
 
 ---
 
-## 세 모델 비교 — 메커니즘 한눈에
+## 두 모델 비교 — 메커니즘 한눈에
 
-|        항목         |            `payment_outbox`            |              `pg_outbox`               |            `stock_outbox`            |
-|:-----------------:|:--------------------------------------:|:--------------------------------------:|:------------------------------------:|
-|       상태 모델       |          4상태 enum + retry 카운트          |  processedAt + availableAt + attempt   | pg_outbox 동격 9컬럼 (실용상 processedAt 만) |
-|   다중 Worker 선점    |          있음 (claimToInFlight)          |        availableAt 시간 격리로 자연 분산        |   단일 outboxId 진입 + processedAt 멱등    |
-| in-flight 타임아웃 회수 | 있음 (5분 기본) — retry 카운트 +1 후 PENDING 복귀 |       없음 — availableAt 재설정으로 해결        |       없음 — 사실 통지라 retry 의미 작음        |
-|     retry 백오프     |   RDB row + retry 카운트 + nextRetryAt    |   RDB row + availableAt + attempt 헤더   |              거의 사용 안 함               |
-|    즉시 발행 entry    |            AFTER_COMMIT 리스너            | in-memory channel + VT consumer Worker |           AFTER_COMMIT 리스너           |
-|   폴링 폴백 Worker    |           OutboxWorker (5초)            |       PgOutboxPollingWorker (2초)       |        StockOutboxWorker (5초)        |
+|        항목         |            `payment_outbox`            |              `pg_outbox`               |
+|:-----------------:|:--------------------------------------:|:--------------------------------------:|
+|       상태 모델       |          4상태 enum + retry 카운트          |  processedAt + availableAt + attempt   |
+|   다중 Worker 선점    |          있음 (claimToInFlight)          |        availableAt 시간 격리로 자연 분산        |
+| in-flight 타임아웃 회수 | 있음 (5분 기본) — retry 카운트 +1 후 PENDING 복귀 |       없음 — availableAt 재설정으로 해결        |
+|     retry 백오프     |   RDB row + retry 카운트 + nextRetryAt    |   RDB row + availableAt + attempt 헤더   |
+|    즉시 발행 entry    |            AFTER_COMMIT 리스너            | in-memory channel + VT consumer Worker |
+|   폴링 폴백 Worker    |           OutboxWorker (5초)            |       PgOutboxPollingWorker (2초)       |
 
 ---
 
