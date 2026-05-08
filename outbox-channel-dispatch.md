@@ -1,10 +1,11 @@
 # Outbox 채널 디스패치 — pg-service 패턴 B 상세
 
-> 🚧 **Phase 6 작업 중 — 일부 미반영**: 본 페이지 일부 결정 / 구현이 아직 코드와 정합 안 맞을 수 있다.
+> 🚧 **Phase 6 작업 중**
 
 > [Outbox 패턴](outbox-pattern) 의 즉시 발행 entry point 중 패턴 B (In-memory channel) 의 상세 메커니즘을 다룬다.  
 > Kafka consumer 스레드와 outbox 발행 Worker를 `BlockingQueue` 로 분리하면서,  
-> 분리 과정에서 OTel / MDC 컨텍스트가 끊기지 않도록 명시적으로 캡처·복원하는 구조가 핵심이다.
+> 분리 과정에서 OTel / MDC 컨텍스트가 끊기지 않도록 명시적으로 캡처·복원하는 구조가 핵심이다.  
+> pg-service 는 **작업 큐 (inbox 채널) + 발행 큐 (outbox 채널) 2단계 채널** 을 운영한다.
 
 ---
 
@@ -88,32 +89,74 @@ VT 의 값싼 인스턴스화는 활용하되 발급 폭은 채널 capacity (102
 
 ## 토폴로지
 
+pg-service 는 **작업 큐 (inbox 채널)** 와 **발행 큐 (outbox 채널)** 두 채널로 2단계 구성된다.
+
 ```mermaid
 flowchart LR
-    Consumer[Kafka consumer 스레드<br/>OTel context 캡처] -->|offer| Channel[PgOutboxChannel<br/>LinkedBlockingQueue]
-    Channel -->|take| Worker[PgOutboxImmediateWorker<br/>VT consumer loop]
-    Worker --> Relay[PgOutboxRelayService.relay]
-    Sched[Scheduled PgOutboxPollingWorker] -->|폴백 경로| Relay
+    Consumer[Kafka consumer 스레드<br/>OTel context 캡처]
+    InboxCh[PgInboxChannel<br/>작업 큐<br/>LinkedBlockingQueue cap=1024]
+    InboxWorker[PgInboxImmediateWorker<br/>VT 워커 5개]
+    PollInbox[PgInboxPollingWorker<br/>PENDING 60s, IN_PROGRESS 60s]
+    Vendor[PG 벤더 HTTP]
+    OutboxCh[PgOutboxChannel<br/>발행 큐<br/>LinkedBlockingQueue cap=1024]
+    OutboxWorker[PgOutboxImmediateWorker<br/>VT consumer loop]
+    Relay[PgOutboxRelayService.relay]
+    PollOutbox[PgOutboxPollingWorker<br/>processed_at NULL 폴백]
+
+    Consumer -->|offer InboxJob| InboxCh
+    InboxCh -->|take| InboxWorker
+    PollInbox -->|폴백 회수| InboxWorker
+    InboxWorker --> Vendor
+    InboxWorker -->|TX_B AFTER_COMMIT offer OutboxJob| OutboxCh
+    OutboxCh -->|take| OutboxWorker
+    PollOutbox -->|폴백 회수| Relay
+    OutboxWorker --> Relay
 ```
+
+**1단계 — 작업 큐 (inbox 채널)**:
+- `InboxReadyEventHandler` (`@TransactionalEventListener(AFTER_COMMIT)`) 가 `PgInboxChannel.offerNow(inboxId)` 호출 — 호출 시점 OTel Context + MDC snapshot 동봉한 `InboxJob` 적재
+- `PgInboxImmediateWorker` 가 take 후 TX_A (`PENDING → IN_PROGRESS`) → 벤더 HTTP → TX_B (종결 + `PgOutboxChannel` offer)
+- 폴백: `PgInboxPollingWorker` 가 PENDING 좀비 (60s 임계) / IN_PROGRESS 좀비 (60s 임계) 두 경로로 회수
+
+**2단계 — 발행 큐 (outbox 채널)**:
+- `OutboxReadyEventHandler` (`@TransactionalEventListener(AFTER_COMMIT)`) 가 `PgOutboxChannel.offerNow(outboxId)` 호출
+- `PgOutboxImmediateWorker` 가 take 후 `PgOutboxRelayService.relay` 호출 → Kafka send → `processed_at = now`
+- 폴백: `PgOutboxPollingWorker` 가 `processed_at IS NULL` row 회수
 
 ---
 
 ## 장애 / 폴백 시나리오
 
-채널은 fast-path, RDB `pg_outbox`를 SoT (Source of Truth)로 사용한다.
-`PgOutboxPollingWorker` 가 `processedAt IS NULL AND availableAt <= NOW` 조건으로 미처리 row 를 회수하므로, 장애 발생 시에도 메시지가 손실되지 않는다.
+채널은 fast-path, RDB `pg_inbox` / `pg_outbox` 를 SoT (Source of Truth)로 사용한다.
+`PgInboxPollingWorker` 가 `status=PENDING / IN_PROGRESS` 좀비를, `PgOutboxPollingWorker` 가 `processedAt IS NULL AND availableAt <= NOW` 조건의 row 를 회수하므로 어디서 죽어도 손실이 없다.
 
-|       시나리오        |        채널 상태        | 회수 경로                                                                                   |        회수 지연         |
-|:-----------------:|:-------------------:|:----------------------------------------------------------------------------------------|:--------------------:|
-|  큐 full (적재 실패)   |    신규 항목 reject     | `OutboxReadyEventHandler` 가 적재 실패 로그 → `PgOutboxPollingWorker` 가 다음 tick 에 RDB 에서 직접 픽업 |   폴링 주기 1회 (≤ 2s)    |
-|      JVM 재시작      |        채널 휘발        | 재기동 후 `PgOutboxPollingWorker` 가 미처리 row 픽업                                              |      부팅 + 폴링 1회      |
-|  Worker 크래시 / 정지  |   채널 유지, take 정지    | `SmartLifecycle` 종료 시 drain 시도, drain 못 한 항목은 RDB 에 남아 폴링 폴백이 회수                        |   폴링 주기 1회 (≤ 2s)    |
-| Kafka publish 실패  |  take 성공, send 예외   | `processedAt` 미기록 → 같은 row 가 다음 폴링에서 재발행, 4회 초과 시 DLQ                                   |   폴링 주기 1회 (≤ 2s)    |
-| PG 5xx self-retry | take 후 self-publish | `pg_outbox.available_at` 에 backoff 시각 박힘 → 그 시각 이후 폴링이 픽업                               | `available_at` 까지 대기 |
+|            시나리오             |           채널 상태           | 회수 경로                                                                                    |        회수 지연          |
+|:---------------------------:|:-------------------------:|:-----------------------------------------------------------------------------------------|:-----------------------:|
+| inbox 큐 full (작업 적재 실패)     |       신규 항목 reject        | `InboxReadyEventHandler` 가 적재 실패 로그 → `PgInboxPollingWorker` 가 다음 tick 에 PENDING row 픽업  |   폴링 주기 1회 (≤ 5s)     |
+| PENDING 좀비 (60s 임계)          | inbox 채널 미적재 또는 take 전 크래시 | `PgInboxPollingWorker` 가 `received_at < now-60s AND status=PENDING` row 회수 → `processPending` 호출 |    폴링 주기 1회 (≤ 5s)    |
+| IN_PROGRESS 좀비 (60s 임계)      |    TX_A 후 워커 크래시           | `PgInboxPollingWorker` 가 `updated_at < now-60s AND status=IN_PROGRESS` row 회수 → `processInProgressZombie` 호출 → `DuplicateApprovalHandler` 보정 |    폴링 주기 1회 (≤ 5s)    |
+| outbox 큐 full (발행 적재 실패)    |       신규 항목 reject        | `OutboxReadyEventHandler` 가 적재 실패 로그 → `PgOutboxPollingWorker` 가 다음 tick 에 RDB 에서 직접 픽업 |   폴링 주기 1회 (≤ 2s)    |
+| JVM 재시작                     |       두 채널 모두 휘발          | 재기동 후 두 폴링 워커가 각 SoT 에서 미처리 row 픽업                                                      |      부팅 + 폴링 1회      |
+| Worker 크래시 / 정지             |    채널 유지, take 정지          | `SmartLifecycle` 종료 시 drain 시도, drain 못 한 항목은 RDB 에 남아 폴링 폴백이 회수                         |   폴링 주기 1회 (≤ 2s)    |
+| Kafka publish 실패             |    take 성공, send 예외        | `processedAt` 미기록 → 같은 row 가 다음 폴링에서 재발행, 4회 초과 시 DLQ                                    |   폴링 주기 1회 (≤ 2s)    |
+| PG 5xx self-retry            |    take 후 self-publish     | `pg_outbox.available_at` 에 backoff 시각 박힘 → 그 시각 이후 폴링이 픽업                               | `available_at` 까지 대기 |
 
 ---
 
 ## 관련 설정
+
+### 작업 큐 (inbox 채널)
+
+|                              키                               | 기본값   | 의미                                                        |
+|:------------------------------------------------------------:|:-----:|:----------------------------------------------------------|
+|               `pg.inbox.channel.capacity`                    | 1024  | `PgInboxChannel` 의 `LinkedBlockingQueue` capacity         |
+|             `pg.inbox.channel.worker-count`                  |   5   | `PgInboxImmediateWorker` VT 워커 수                          |
+| `pg.scheduler.inbox-polling-worker.fixed-delay-ms`           | 5000  | `PgInboxPollingWorker` `@Scheduled` 주기                    |
+|   `pg.scheduler.inbox-polling-worker.batch-size`             |  10   | 한 번 polling 에서 회수할 row 수                                  |
+| `pg.scheduler.inbox-polling-worker.pending-timeout-ms`       | 60000 | PENDING 좀비 임계 — `received_at < now - threshold` (벤더 timeout × 2) |
+| `pg.scheduler.inbox-polling-worker.in-progress-timeout-ms`   | 60000 | IN_PROGRESS 좀비 임계 — `updated_at < now - threshold` (벤더 timeout × 2) |
+
+### 발행 큐 (outbox 채널)
 
 |                      키                       | 기본값  | 의미                                                 |
 |:--------------------------------------------:|:----:|:---------------------------------------------------|
@@ -121,8 +164,11 @@ flowchart LR
 | `pg.scheduler.polling-worker.fixed-delay-ms` | 2000 | `PgOutboxPollingWorker` `@Scheduled` 주기            |
 |   `pg.scheduler.polling-worker.batch-size`   |  10  | 한 번 polling 에서 픽업할 row 수                           |
 
-채널 capacity 가 작아도 폴링 폴백이 받쳐주므로 메시지 손실 위험은 없다.
-오히려 큐를 작게 잡아 메모리 부담을 줄일 여지가 있다.
+두 채널 모두 capacity 가 작아도 폴링 폴백이 받쳐주므로 메시지 손실 위험은 없다. 오히려 큐를 작게 잡아 메모리 부담을 줄일 여지가 있다.
+
+### 폴링 워커 traceparent 정책
+
+`PgInboxPollingWorker` 와 `PgOutboxPollingWorker` 의 `@Scheduled` 진입은 **OTel 새 root span** 으로 시작한다. 폴링 회수는 inboxId / outboxId 만 가지고 있어 원 Kafka message 의 traceparent 와 이어붙일 수 없다. 이는 의도된 트레이드오프 — 정상 흐름의 `InboxJob` / `OutboxJob` 에 캡처해 워커에서 복원하는 컨텍스트 전파와 의도적으로 다른 정책이다. 원 traceparent 와의 연결은 PHASE2 (stored_traceparent RDB 보관 방안) 로 명시 deferred (토픽 §1.9 L3 인용).
 
 ---
 

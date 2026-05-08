@@ -28,10 +28,13 @@ PG 벤더 호출은 외부 HTTP 라 latency 가 가변적이고 블로킹된다.
 ```mermaid
 flowchart LR
     Cmd[확인 명령<br/>payment.commands.confirm]
-    L[1. listener<br/>Inbox PENDING INSERT<br/>+ Kafka ack]
+    L[1. listener<br/>PgInboxPendingService TX]
+    Branch{inbox 상태?}
+    LNew[신규 또는 PENDING 또는 IN_PROGRESS<br/>PENDING INSERT + AFTER_COMMIT publishEvent]
+    LTerm[terminal 재수신<br/>storedStatusResult 직접 재발행<br/>워커 큐 우회]
     Inbox[(pg_inbox)]
-    Ch1[2. 작업 큐<br/>인메모리 채널]
-    PollA[폴백 폴링<br/>PENDING / IN_PROGRESS 좀비]
+    Ch1[2. 작업 큐<br/>인메모리 채널<br/>cap=1024]
+    PollA[폴백 폴링<br/>PENDING 60s, IN_PROGRESS 60s 좀비]
     W[3. 워커 VT<br/>TX_A: PENDING -> IN_PROGRESS<br/>벤더 호출<br/>TX_B: 종결 + Outbox INSERT]
     Vendor[PG 벤더]
     Outbox[(pg_outbox)]
@@ -40,8 +43,13 @@ flowchart LR
     RW[5. 릴레이 워커 VT<br/>Kafka send]
     Confirmed[확정 이벤트<br/>payment.events.confirmed]
     Cmd --> L
-    L --> Inbox
-    L -. AFTER_COMMIT .-> Ch1
+    L --> Branch
+    Branch -->|신규, PENDING, IN_PROGRESS| LNew
+    Branch -->|APPROVED, FAILED, QUARANTINED| LTerm
+    LNew --> Inbox
+    LNew -. AFTER_COMMIT .-> Ch1
+    LTerm --> Outbox
+    LTerm --> Confirmed
     Ch1 --> W
     PollA -. 회수 .-> W
     W --> Inbox
@@ -192,8 +200,12 @@ sequenceDiagram
 
 ### 단계별 정리
 
-1. **listener — Inbox 시그널 INSERT + ack** (단일 TX) — Redis dedupe 통과 → `INSERT pg_inbox status=PENDING`→ 같은 TX 안에서
-   AFTER_COMMIT 이벤트 등록 → 커밋 → Kafka offset commit. listener thread 의 동기 작업은 여기까지. **벤더는 안 부른다.**
+1. **listener — Inbox 시그널 INSERT + ack** (단일 TX) — Redis dedupe 통과 → inbox 상태에 따라 3분기:
+   - **신규 / PENDING / IN_PROGRESS** — `PgInboxPendingService.insertPendingAndPublish` (`@Transactional(REQUIRED, timeout=5)`) 안에서 `INSERT pg_inbox status=PENDING` + 같은 TX 위에서 `PgInboxReadyEvent` publishEvent → AFTER_COMMIT 단계에서 `InboxReadyEventHandler` 가 `PgInboxChannel.offerNow` → 채널 적재 → Kafka offset commit. **벤더는 안 부른다.**
+   - **terminal 재수신 (APPROVED / FAILED / QUARANTINED)** — `PgConfirmService.handleTerminal` 가 `storedStatusResult` 를 그대로 `pg_outbox` 에 INSERT 해 재발행. 벤더 호출 없음, 워커 큐 우회 → latency 우위.
+   - **폴링 traceparent** — `PgInboxPollingWorker` 의 `@Scheduled` 진입은 OTel **새 root span** 으로 시작 (원 Kafka message traceparent 와의 연결은 PHASE2 로 명시 deferred — `outbox-channel-dispatch.md` 발행 측 폴링 워커와 동일 정책).
+   - **보정 경로 PENDING 우회** — `DuplicateApprovalHandler` 의 inbox 신설은 PENDING 을 거치지 않고 **직접 APPROVED / QUARANTINED / IN_PROGRESS** 로 진입. 보정 경로가 이미 벤더 호출 1회를 끝낸 상태에서 PENDING 으로 돌리면 워커가 다시 벤더 호출 → ALREADY_PROCESSED → 같은 보정 경로 무한 루프 가능. PENDING 진입은 **listener 신규 분기 전용**.
+   - 이후 채널 적재 → 워커 take. listener thread 의 동기 작업은 여기까지.
 2. **작업 큐 (인메모리 채널)** — AFTER_COMMIT 리스너가 inboxId 를 cap=1024 채널에 논블로킹 offer. OTel + MDC snapshot 도 동봉. 큐 가득 차면 폴백 폴링이
    fallback.
 3. **워커 VT — TX_A → 벤더 → TX_B** — 가상 스레드 워커가 채널에서 inboxId 를 꺼내 다음을 진행한다.
