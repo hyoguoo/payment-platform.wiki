@@ -178,7 +178,7 @@ payment-service/src/main/java/com/hyoguoo/paymentplatform/payment/
 │   │   └── out/                   # 출력 포트 — 도메인 → 인프라 의존성 역전
 │   │       ├── PaymentEventRepository.java
 │   │       ├── PaymentOutboxRepository.java
-│   │       ├── EventDedupeStore.java       # RDB dedupe 포트 (멱등 INSERT)
+│   │       ├── PaymentEventDedupeStore.java # RDB dedupe 포트 (멱등 INSERT)
 │   │       ├── IdempotencyStore.java       # checkout 멱등성
 │   │       ├── StockCachePort.java         # 재고 선차감 캐시
 │   │       └── messaging/                  # Kafka 발행 포트
@@ -206,7 +206,7 @@ payment-service/src/main/java/com/hyoguoo/paymentplatform/payment/
 │   │   └── config/                     # KafkaTransactionManager / DefaultErrorHandler + DLT
 │   ├── adapter/http/feign/             # ProductFeignClient / UserFeignClient (CLIENT-SIDE-LB Phase B)
 │   ├── cache/                          # StockCacheRedisAdapter
-│   ├── dedupe/                         # JdbcEventDedupeStore (payment_event_dedupe 테이블)
+│   ├── dedupe/                         # JdbcPaymentEventDedupeStore (payment_event_dedupe 테이블)
 │   ├── idempotency/                    # IdempotencyStoreRedisAdapter
 │   ├── scheduler/                      # OutboxWorker / PaymentScheduler
 │   ├── listener/                       # OutboxImmediateEventHandler (AFTER_COMMIT)
