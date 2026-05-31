@@ -1,7 +1,5 @@
 # Outbox 채널 디스패치 — pg-service 패턴 B 상세
 
-> 🚧 **Phase 6 작업 중**
-
 > [Outbox 패턴](outbox-pattern) 의 즉시 발행 entry point 중 패턴 B (In-memory channel) 의 상세 메커니즘을 다룬다.  
 > Kafka consumer 스레드와 outbox 발행 Worker를 `BlockingQueue` 로 분리하면서,  
 > 분리 과정에서 OTel / MDC 컨텍스트가 끊기지 않도록 명시적으로 캡처·복원하는 구조가 핵심이다.  
@@ -165,10 +163,6 @@ flowchart LR
 |   `pg.scheduler.polling-worker.batch-size`   |  10  | 한 번 polling 에서 픽업할 row 수                           |
 
 두 채널 모두 capacity 가 작아도 폴링 폴백이 받쳐주므로 메시지 손실 위험은 없다. 오히려 큐를 작게 잡아 메모리 부담을 줄일 여지가 있다.
-
-### 폴링 워커 traceparent 정책
-
-`PgInboxPollingWorker` 와 `PgOutboxPollingWorker` 의 `@Scheduled` 진입은 **OTel 새 root span** 으로 시작한다. 폴링 회수는 inboxId / outboxId 만 가지고 있어 원 Kafka message 의 traceparent 와 이어붙일 수 없다. 이는 의도된 트레이드오프 — 정상 흐름의 `InboxJob` / `OutboxJob` 에 캡처해 워커에서 복원하는 컨텍스트 전파와 의도적으로 다른 정책이다. 원 traceparent 와의 연결은 PHASE2 (stored_traceparent RDB 보관 방안) 로 명시 deferred (토픽 §1.9 L3 인용).
 
 ---
 

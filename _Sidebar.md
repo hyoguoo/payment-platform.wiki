@@ -10,8 +10,6 @@
 
 ## 🌐 MSA & 메시징
 
-🚧 *Phase 6 작업 중 — 일부 미반영*
-
 - [MSA 전환](msa-transition)
 - [이벤트 드리븐 코레오그래피](event-driven-choreography)
 - [재고 캐시 보상 회복 — Lua atomic](stock-cache-recovery)
