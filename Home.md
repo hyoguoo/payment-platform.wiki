@@ -34,7 +34,7 @@
 |            Phase 5            | 비동기 결제 아키텍처 전환                   | [비동기 Outbox · 가상 스레드 기반 결제 플로우](async-outbox) · [도메인 상태 머신과 백오프 기반 재시도](state-management)                                                                                                                                                  |
 |            Phase 6            | MSA 분리 + Kafka 양방향 + 분산 트레이싱 | [MSA 전환](msa-transition) · [이벤트 드리븐 코레오그래피](event-driven-choreography) · [재고 캐시 보상 회복 — Lua atomic](stock-cache-recovery) · [Outbox 패턴](outbox-pattern) · [메시지 전달 보장 + dedupe](message-delivery-and-dedupe) · [PG 결제 확인 흐름](pg-confirm-flow) · [분산 트레이싱](trace-propagation) |
 |              ETC              | 설계 유연성                           | [전략 패턴 기반 멀티 PG 연동](pg-strategy)                                                                                                                                                                                                           |
-|              ETC              | AI 기반 개발 워크플로우                   | [서브에이전트 기반 6단계 워크플로우](ai-workflow)                                                                                                                                                                                                         |
+|              ETC              | AI 기반 개발 워크플로우                   | [서브에이전트 기반 4단계 워크플로우](ai-workflow)                                                                                                                                                                                                         |
 
 ---
 
