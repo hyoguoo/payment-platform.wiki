@@ -1,6 +1,6 @@
 # Outbox 채널 디스패치 — pg-service 패턴 B 상세
 
-> [Outbox 패턴](outbox-pattern) 의 즉시 발행 entry point 중 패턴 B (In-memory channel) 의 상세 메커니즘을 다룸
+> [Outbox 패턴](outbox-pattern) 의 즉시 발행 entry point 중 패턴 B (In-memory channel) 의 상세 메커니즘
 
 ---
 

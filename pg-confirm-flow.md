@@ -1,6 +1,6 @@
 # PG 결제 확인 처리 흐름
 
-> pg-service 가 `payment.commands.confirm` 메시지 한 건을 받아 PG 벤더에 승인 요청을 보내고 결과를 회신하기까지 한 사이클을 다룸
+> pg-service 가 `payment.commands.confirm` 메시지 한 건을 받아 PG 벤더에 승인 요청을 보내고 결과를 회신하기까지 한 사이클
 
 ---
 

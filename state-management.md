@@ -2,7 +2,7 @@
 
 > Phase 5 · 비동기 결제 아키텍처 전환
 
-> ⚠️ Phase 5 시점 — 이후 EOS (Exactly-Once-Semantics) 컨슈머 모델로 전면 대체
+> ⚠️ Phase 5 시점 작성
 
 ---
 

@@ -1,6 +1,6 @@
 # Transactional Outbox 패턴
 
-> 발행 의도를 RDB의 outbox row에 기록하고 Worker가 발행을 보장하는 패턴 사용
+> 발행 의도를 RDB의 outbox row에 기록하고 Worker가 발행을 보장하는 패턴
 
 ---
 

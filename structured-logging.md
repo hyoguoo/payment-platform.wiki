@@ -2,8 +2,7 @@
 
 > Phase 3 · 운영 가시성 및 안정성
 
-> ⚠️ Phase 3 시점 — 이후 변경  
-> `LogFmt` 패턴 자체는 유지되며, 분산 트레이스 + 로그 교차 조회 (Tempo ↔ Loki) 메커니즘은 [trace-propagation](trace-propagation) 참고
+> ⚠️ Phase 3 시점 작성
 
 ---
 

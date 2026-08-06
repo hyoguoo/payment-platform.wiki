@@ -1,6 +1,6 @@
 # 분산 트레이싱 — OTel + Kafka + 가상 스레드 컨텍스트 전파
 
-> 본 문서는 컨텍스트 전파 경계와 추적 흐름의 단절을 방지하는 메커니즘을 다룸
+> 컨텍스트 전파 경계와 추적 흐름의 단절을 방지하는 메커니즘
 
 ![image](https://github.com/user-attachments/assets/0460199f-9af1-4f4b-a3bc-4e8c06146eb8)
 
