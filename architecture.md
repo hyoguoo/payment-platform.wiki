@@ -51,8 +51,6 @@ flowchart LR
     Prod --> MyPr
     Usr --> MyU
     Pay --> RedD
-    Pg --> RedD
-    Prod --> RedD
     Pay --> RedS
     Pay <-->|payment . commands . confirm / payment . events . confirmed| K
     K <--> Pg
@@ -243,7 +241,7 @@ payment-service/src/main/java/com/hyoguoo/paymentplatform/payment/
 |                   Hexagonal 6패키지 (4서비스 공통)                   |                           도메인을 외부 인프라로부터 격리, 패키지 룰 통일로 학습 비용 0                            |
 |                    비동기 confirm + Kafka 양방향                     |                        외부 PG 호출의 응답 시간을 결제 응답에서 분리. HTTP 202 + 폴링 모델                         |
 |                         Outbox 패턴 (3 모델)                         |                         dual-write 차단 — 트랜잭션 커밋과 메시지 발행을 한 RDB 안에서 묶음                         |
-|              Dedupe 저장소 결정 (3 서비스 다른 저장소)               |                       dedupe 가 후속 작업과 같은 RDB 자원 변경 시 RDB / lease 의미 시 Redis                        |
+|              Dedupe 저장소 결정 (3 서비스 다른 저장소)               |                                          dedupe 는 후속 작업과 같이 처리                                           |
 |                     AMOUNT_MISMATCH 양방향 방어                      |                               pg 발행 시 amount non-null 강제, payment 수신 시 대조                                |
 | Final Confirmation Gate (FCG, 격리 전 최종 확인) — 설계 완료, 미연결 | pg-service 에 구현·테스트는 존재하나 프로덕션 호출처 0(dead code) — 상세는 [pg-confirm-flow](pg-confirm-flow) 참고 |
 |               Client-side Load Balancing (Phase A → B)               |                         LoadBalanced WebClient → OpenFeign 두 단계 도입. round-robin 분산                          |

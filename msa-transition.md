@@ -1,6 +1,6 @@
 # 모놀리스에서 4서비스 MSA로
 
-> 결제 도메인을 단일 모놀리스에서 4개 비즈니스 서비스 + Eureka + Gateway 로 분해한 작업의 결정 사항  
+> 결제 도메인을 단일 모놀리스에서 4개 비즈니스 서비스 + Eureka + Gateway 로 분해한 작업의 결정 사항
 
 ---
 
@@ -91,8 +91,6 @@ flowchart LR
     Prod --> MyPr
     Usr --> MyU
     Pay --> RedD
-    Pg --> RedD
-    Prod --> RedD
     Pay --> RedS
     Pay <-->|" payment.commands.confirm /\npayment.events.confirmed "| K
     K <--> Pg
@@ -165,10 +163,10 @@ flowchart LR
 
 Redis는 책임에 따라 두 인스턴스로 나누어 운영한다.
 
-|    인스턴스    |                        책임                        |
-|:--------------:|:--------------------------------------------------:|
-| `redis-dedupe` | 메시지 dedupe(pg) + checkout 멱등성 store(payment) |
-| `redis-stock`  |       재고 선차감 캐시 (Lua 원자 DECR/INCR)        |
+|    인스턴스    |                 책임                  |
+|:--------------:|:-------------------------------------:|
+| `redis-dedupe` |    checkout 멱등성 store(payment)     |
+| `redis-stock`  | 재고 선차감 캐시 (Lua 원자 DECR/INCR) |
 
 ### 분리 사유
 

@@ -145,7 +145,6 @@ sequenceDiagram
     autonumber
     participant Q_in as Kafka 인바운드<br/>payment.commands.confirm
     participant L as ① listener thread
-    participant Redis as Redis dedupe
     participant Inbox as pg_inbox
     participant Ch1 as ② 작업 큐<br/>(인메모리 채널)
     participant W as ③ Worker VT
@@ -158,9 +157,7 @@ sequenceDiagram
 
     rect rgba(180, 220, 255, 0.18)
         Note over L,Inbox: listener TX — Inbox 시그널 INSERT
-        L ->> Redis: SET evt:seen:{uuid} NX EX 1h
-        Redis -->> L: OK — 신규 키
-        L ->> Inbox: INSERT WHERE order_id=?<br/>{order_id, amount, status=PENDING}
+        L ->> Inbox: INSERT WHERE order_id=?<br/>{order_id, amount, status=PENDING}<br/>order_id UNIQUE — 충돌 시 기존 row
         Note over Inbox: COMMIT
     end
 

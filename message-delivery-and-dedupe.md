@@ -21,11 +21,9 @@
 |        retention         |                                  broker 가 메시지를 보관하는 기간 — 만료되면 컨슈머가 다시 읽을 수 없음                                  |
 |        eventUuid         |                                      각 이벤트마다 발행자가 부여하는 고유 식별자 — dedupe 키로 사용                                      |
 |            TX            |                     트랜잭션(Transaction). `@Transactional` 은 메서드 단위로 트랜잭션 경계를 잡는 Spring 어노테이션                      |
-|        SET NX EX         |                             Redis 명령. NX = 키가 없을 때만 set / EX = TTL 초 단위 / XX = 키가 있을 때만 set                             |
 |     transactional.id     |                             producer 인스턴스 식별자 — broker 가 같은 id 의 outdated producer 를 fence 한다                              |
 | sendOffsetsToTransaction |                         producer transaction 안에 consumer offset commit 을 추가해 발행과 한 단위로 묶는 메서드                          |
 |      read_committed      |                            consumer isolation 모드 — commit 된 트랜잭션 메시지만 노출, abort batch 는 건너뜀                             |
-|         markSeen         |                                      pg-service `EventDedupeStore` 의 단일 메서드 — Redis 빠른 필터                                      |
 |      INSERT IGNORE       |                  MySQL 구문 — PK 충돌 시 에러 없이 INSERT 를 무시. `ON DUPLICATE KEY UPDATE` 는 충돌 시 UPDATE 로 대체                   |
 |     self-loop retry      |             consumer 가 같은 토픽으로 메시지를 재발행해 시간 지연 retry 를 표현하는 패턴 (pg-service 가 attempt 4까지 사용)              |
 
@@ -81,11 +79,11 @@ flowchart LR
 
 세 비즈니스 서비스의 소비자가 사용하는 멱등 메커니즘은 서로 다르다.
 
-| 서비스  |                          어댑터                          |            저장소            |               패턴                |                               후속 작업과의 관계                                |
-|:-------:|:--------------------------------------------------------:|:----------------------------:|:---------------------------------:|:-------------------------------------------------------------------------------:|
-| payment |          KafkaTransactionManager + JDBC dedupe           |  RDB `payment_event_dedupe`  |    Kafka EOS + RDB 멱등 INSERT    | consumer offset commit + producer send 가 Kafka tx 한 단위 — 발행과 소비를 묶음 |
-|   pg    | `EventDedupeStoreRedisAdapter` + `pg_inbox` 본 처리 마킹 | Redis + RDB pg_inbox 2-layer | Redis 빠른 필터 + RDB atomic 필터 |                        RDB layer 가 후속 작업과 같은 TX                         |
-| product |                  `JdbcEventDedupeStore`                  |   RDB stock_commit_dedupe    |          RDB 단일 layer           |                         후속 작업(재고 차감)과 같은 TX                          |
+| 서비스  |                어댑터                 |           저장소           |                패턴                |                               후속 작업과의 관계                                |
+|:-------:|:-------------------------------------:|:--------------------------:|:----------------------------------:|:-------------------------------------------------------------------------------:|
+| payment | KafkaTransactionManager + JDBC dedupe | RDB `payment_event_dedupe` |    Kafka EOS + RDB 멱등 INSERT     | consumer offset commit + producer send 가 Kafka tx 한 단위 — 발행과 소비를 묶음 |
+|   pg    |  `pg_inbox` UNIQUE + 워커 상태 선점   |        RDB pg_inbox        | order_id UNIQUE + 상태 조건부 선점 |                        RDB layer 가 후속 작업과 같은 TX                         |
+| product |        `JdbcEventDedupeStore`         |  RDB stock_commit_dedupe   |           RDB 단일 layer           |                         후속 작업(재고 차감)과 같은 TX                          |
 
 각 서비스의 도메인 요구사항에 맞춰 서로 다른 멱등성 패턴을 적용했다.
 
@@ -140,52 +138,53 @@ sequenceDiagram
 
 ---
 
-## pg-service — Redis 빠른 필터 + RDB atomic 필터
+## pg-service — inbox UNIQUE + 상태 조건부 선점
 
 pg-service 의 메시지 소비에 대한 작업이 RDB (`pg_inbox` 상태 전이 + `pg_outbox` 발행) 변경이다.
 
-- RDB atomicity 가 본질이므로 dedupe 도 RDB 안에 둠
-- 다만 모든 메시지를 RDB 단계까지 보내면 트래픽 부담이 크므로 Redis layer 를 빠른 1차 필터로 존재
+- 중복 승인 방어는 `pg_inbox.order_id` UNIQUE + 워커의 상태 조건부 선점 (`transitPendingToInProgress`, SKIP LOCKED) 이 담당
+- 정확성이 RDB 안에서 완결되므로 메시지 단위 dedupe 저장소를 따로 두지 않는다
 
 ```mermaid
 sequenceDiagram
     participant K as Kafka
     participant Pg as pg-service listener
-    participant R as Redis dedupe
     participant DB as RDB pg_inbox
     participant W as Worker VT
     participant Vendor as PG 벤더
-    K ->> Pg: commands.confirm (eventUuid)
-    Pg ->> R: markSeen (1시간 TTL)
-    alt 1차 차단
-        R -->> Pg: false (이미 본 메시지)
-        Pg ->> Pg: no-op return
-    else 통과
-        R -->> Pg: true
-        rect rgba(180, 220, 255, 0.18)
-            Note over Pg,DB: listener TX — PENDING INSERT
-            Pg ->> DB: INSERT pg_inbox status=PENDING
-        end
-        Pg -->> W: AFTER_COMMIT — 채널 적재
-        rect rgba(220, 240, 200, 0.22)
-            Note over W,DB: TX_A — 짧게 (CAS 선점)
-            W ->> DB: UPDATE status=IN_PROGRESS WHERE status=PENDING
-        end
-        W ->> Vendor: POST /confirm (TX 밖, 블로킹이지만 VT)
-        Vendor -->> W: 응답
-        rect rgba(220, 240, 200, 0.22)
-            Note over W,DB: TX_B — 결과 반영
-            W ->> DB: pg_inbox 종결 전이 + pg_outbox INSERT
-        end
+    K ->> Pg: commands.confirm (orderId)
+    rect rgba(180, 220, 255, 0.18)
+        Note over Pg,DB: listener TX — PENDING INSERT
+        Pg ->> DB: INSERT pg_inbox status=PENDING<br/>(order_id UNIQUE — 충돌 시 기존 row)
+    end
+    Pg -->> W: AFTER_COMMIT — 채널 적재
+    Pg -->> K: offset commit, 다음 poll
+    rect rgba(220, 240, 200, 0.22)
+        Note over W,DB: TX_A — 짧게 (조건부 선점)
+        W ->> DB: UPDATE status=IN_PROGRESS WHERE status=PENDING
+    end
+    W ->> Vendor: POST /confirm (TX 밖, 블로킹이지만 VT)
+    Vendor -->> W: 응답
+    rect rgba(220, 240, 200, 0.22)
+        Note over W,DB: TX_B — 결과 반영
+        W ->> DB: pg_inbox 종결 전이 + pg_outbox INSERT
     end
 ```
 
-- Redis layer: TX 외부, 빠른 1차 필터
-- RDB layer: 단일 TX 가 아닌 listener PENDING INSERT (TX) → Worker TX_A (CAS 선점) → 벤더 호출 (TX 밖, 블로킹) → TX_B (결과 반영) 로 분리
+- listener 책임: PENDING INSERT + 채널 적재까지 (TX timeout 5s)
+- RDB layer: 단일 TX 가 아닌 listener PENDING INSERT (TX) → Worker TX_A (조건부 선점) → 벤더 호출 (TX 밖, 블로킹) → TX_B (결과 반영) 로 분리
     - 단일 TX 안에서 벤더를 호출하면 블로킹 동안 DB 커넥션을 점유하므로, 벤더 호출을 TX 밖으로 분리
     - 상세 시퀀스는 [pg-confirm-flow](pg-confirm-flow) 참고
 
-Redis 1차 필터가 통과한 메시지가 RDB 2차에서 다시 막히는 경우가 있는데, 이는 Redis 가 다운됐다가 복구된 직후 같은 메시지가 두 번 들어온 경우 같은 드문 상황이다.
+### 재배달 경로
+
+같은 명령이 다시 들어와도 inbox 상태에 따라 다음과 같이 처리한다.
+
+| 재배달 시점 inbox 상태 |                              처리                              |
+|:----------------------:|:--------------------------------------------------------------:|
+|          없음          |    `order_id` UNIQUE 충돌 → 기존 row id 반환 후 채널 재적재    |
+| PENDING / IN_PROGRESS  |      채널 재적재 → TX_A 의 SKIP LOCKED + 상태 조건이 흡수      |
+|          종료          | 저장된 결과만 재발행 (`PgTerminalReemitService`) — 벤더 미호출 |
 
 ---
 
@@ -221,6 +220,7 @@ sequenceDiagram
 - dedupe 테이블의 데이터가 지속적으로 증가 건에 대해선 데이터 정리 스케줄러로 처리
 
 이 모델은 단일 트랜잭션 내에서 모든 작업이 처리되므로 부분 실패 위험이 없다.
+
 ---
 
 ## 결론 - at-least-once + 멱등 = 도메인 exactly-once
