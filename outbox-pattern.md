@@ -84,6 +84,9 @@ stateDiagram-v2
 ### 핵심 동작
 
 - `PENDING → IN_FLIGHT` 선점은 원자 UPDATE
+- 발행 결과를 확인한 뒤 DONE 으로 전이
+    - 확인 없이 DONE 을 찍으면 발행 실패를 놓치므로, 호출 스레드가 결과를 기다리는 동기 발행을 택함
+    - 대기는 가상 스레드에서 일어나 캐리어 스레드를 잡지 않아, 대기 비용을 감수할 수 있음
 - 발행 실패 시 예외로 인해 트랜잭션이 롤백되어 PENDING 상태로 복귀
     - outbox의 핵심은 발행 의도 보존이므로, 별도 상태 관리 없이 롤백을 통해 실패를 복구
     - OutboxWorker (5초 주기)가 PENDING 을 다시 픽업해 재발행
@@ -94,8 +97,8 @@ stateDiagram-v2
 flowchart LR
     Insert[confirm TX 내 payment_outbox INSERT status=PENDING]
     Insert --> Worker[OutboxWorker / AFTER_COMMIT claim -> IN_FLIGHT]
-    Worker --> Pub[Kafka 발행]
-    Pub -->|성공| Done[toDone: status=DONE]
+    Worker --> Pub[Kafka 발행 후 결과 대기]
+    Pub -->|결과 확인 후 상태 변경| Done[toDone: status=DONE]
     Pub -->|실패| Rollback[TX 롤백 -> PENDING, 다음 cycle 재시도]
     Worker -.->|worker 죽음| Stuck[IN_FLIGHT 타임아웃 초과]
     Stuck --> Recover[타임아웃 회수: 백오프 적용 후 PENDING]
