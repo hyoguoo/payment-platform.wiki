@@ -63,10 +63,10 @@ flowchart LR
     Ack -->|broker 가 받았으나 ack 분실| Retry
 ```
 
-- broker 가 메시지는 받았으나 producer 가 ack 를 받지 못한 경우
-- 같은 producer 인스턴스가 retry 를 보내면 broker 가 PID + 시퀀스 번호로 중복 적재 방지
+- 브로커가 메시지는 받았으나 프로듀서가 ack를 받지 못해 재전송하는 경우
+- Idempotent Producer(`enable.idempotence=true`)가 같은 Producer ID(PID)를 기준으로 중복 적재 일차 방지
 
-다만 idempotent producer 가 보장해 주지 못하는 영역이 두 가지 있다.
+다만 이 설정이 켜져 있더라도 완벽하게 중복을 막을 수는 없으며, 다음과 같은 한계가 존재한다.
 
 - 발행 사실 자체 미보장: producer 프로세스가 RDB 커밋 직후 send 직전에 죽거나 send 호출이 누락되는 경우, broker 가 메시지를 본 적이 없어 dedupe 할 대상도 없음
     - [outbox 패턴](outbox-pattern) 으로 RDB 트랜잭션과 발행 의도를 같은 자원에 묶어 해결

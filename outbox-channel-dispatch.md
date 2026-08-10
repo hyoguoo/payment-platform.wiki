@@ -56,6 +56,21 @@ flowchart LR
 
 ---
 
+## 큐 워커와 폴링 워커의 중복 처리 방지 (동시성 제어)
+
+Immediate Worker 와 Polling Worker 가 간발의 차이로 동시에 같은 결제 건에 접근할 경우, 다음 두 가지 안전장치를 통해 중복 승인 (결제)을 완벽하게 차단한다.
+
+1. 시간 격리 (Time Separation)
+    - Polling Worker는 단순히 `PENDING` 상태의 모든 row 를 가져오지 않고, 생성된 지 60초가 지난 (좀비 임계치) 데이터만 조회
+    - Immediate Worker는 보통 큐에서 바로 꺼내 처리하므로, 정상적인 상황에서는 두 워커의 처리 시점이 물리적으로 겹치지 않음
+2. 배타적 선점 락 (`SKIP LOCKED`)
+    - 만약 서버 과부하 등으로 인해 큐 처리가 60초 이상 지연되어 두 워커가 정확히 동시에 처리를 시도하는 상황도 대응
+        - 두 워커 모두 진입 시 `SELECT ... WHERE status = 'PENDING' FOR UPDATE SKIP LOCKED` 쿼리를 실행해 단 1개의 스레드만 락을 획득
+    - 락을 먼저 획득한 워커는 상태를 `IN_PROGRESS`로 변경
+    - 락 획득에 실패한 (늦은) 워커는 대기하지 않고 즉시 해당 건을 무시 (Skip)하며, 이후 다시 시도하더라도 이미 상태가 `PENDING`이 아니므로 갱신에 실패하여 중복 처리가 원천 차단
+
+---
+
 ## 장애 / 폴백 시나리오
 
 채널은 fast-path, RDB `pg_inbox` / `pg_outbox` 를 SoT 로 사용한다.
@@ -88,12 +103,12 @@ flowchart LR
 
 ### 발행 큐 (outbox 채널)
 
-|                      키                      | 기본값 |                         의미                         |
-|:--------------------------------------------:|:------:|:----------------------------------------------------:|
-|         `pg.outbox.channel.capacity`         |  1024  | `PgOutboxChannel` 의 `LinkedBlockingQueue` capacity  |
-|       `pg.outbox.channel.worker-count`       |   1    |        `PgOutboxImmediateWorker` VT Worker 수        |
-| `pg.scheduler.polling-worker.fixed-delay-ms` |  2000  |      `PgOutboxPollingWorker` `@Scheduled` 주기       |
-|   `pg.scheduler.polling-worker.batch-size`   |   10   |           한 번 polling 에서 픽업할 row 수           |
+|                      키                      | 기본값 |                        의미                         |
+|:--------------------------------------------:|:------:|:---------------------------------------------------:|
+|         `pg.outbox.channel.capacity`         |  1024  | `PgOutboxChannel` 의 `LinkedBlockingQueue` capacity |
+|       `pg.outbox.channel.worker-count`       |   1    |       `PgOutboxImmediateWorker` VT Worker 수        |
+| `pg.scheduler.polling-worker.fixed-delay-ms` |  2000  |      `PgOutboxPollingWorker` `@Scheduled` 주기      |
+|   `pg.scheduler.polling-worker.batch-size`   |   10   |          한 번 polling 에서 픽업할 row 수           |
 
 두 채널 모두 최대 크기 (capacity)가 작아도 폴링 기반 폴백이 동작하므로 메시지 유실 위험은 없다.
 
