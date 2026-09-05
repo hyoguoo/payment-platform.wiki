@@ -13,6 +13,7 @@
 - [MSA 전환](msa-transition)
 - [이벤트 드리븐 코레오그래피](event-driven-choreography)
 - [재고 캐시 보상 회복 — Lua atomic](stock-cache-recovery)
+    - [재고 선차감 게이트 상품 단위 분해](stock-gate-per-product)
 - [Outbox 패턴](outbox-pattern)
     - [채널 디스패치 (패턴 B 상세)](outbox-channel-dispatch)
 - [메시지 전달 보장 + dedupe](message-delivery-and-dedupe)

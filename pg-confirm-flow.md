@@ -124,7 +124,7 @@ stateDiagram-v2
     IN_PROGRESS --> APPROVED: 벤더 승인 성공<br/>(또는 중복 승인 + 금액 일치 보정)
     IN_PROGRESS --> FAILED: 확정 실패 (재시도 불가)
     IN_PROGRESS --> QUARANTINED: 재시도 소진 / 금액 불일치 /<br/>벤더 응답 미확정
-    [*] --> QUARANTINED: 보정 경로 신설<br/>(벤더만 승인 + 이력 부재 + 금액 불일치 /<br/>벤더 조회 미확정)
+    [*] --> QUARANTINED: 보정 경로<br/>(벤더만 승인 + 이력 부재 + 금액 불일치 /<br/>벤더 조회 미확정)
     APPROVED --> APPROVED: 종결 재수신 -> 결과 재발행만
     FAILED --> FAILED: 동일
     QUARANTINED --> QUARANTINED: 동일
@@ -224,7 +224,7 @@ flowchart TD
     Retry -->|" 시도 소진<br/>시도 ≥ 4 "| Dlq[Outbox: 격리 큐 메시지 INSERT<br/>Inbox: IN_PROGRESS 유지]
 ```
 
-재시도 정책 — 지수 백오프 + 균등 jitter ±25%. `RetryPolicy.computeBackoff` 는 실패한 시도 번호 (attempt) 를 인자로 받는다:
+재시도 정책 — 지수 백오프 + 균등 jitter ±25%. `RetryPolicy.computeBackoff` 는 실패한 시도 번호 (attempt) 를 인자로 받는다.
 
 | 실패한 시도(attempt) | 백오프 (jitter 적용 범위) |
 |:--------------------:|:-------------------------:|
@@ -237,7 +237,7 @@ flowchart TD
 
 ### 중복 승인 응답 보정
 
-네트워크 단절 후 재시도 시 벤더 측 승인은 완료되었으나 내부 처리 이력이 없는 간극이 발생할 수 있으며, 이를 5가지 경로로 보정한다.
+네트워크 단절 후 재시도 시 벤더 측 승인은 완료되었으나 내부 처리 이력이 없는 간극이 발생할 수 있다.
 
 ```mermaid
 flowchart TD
