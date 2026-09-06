@@ -17,6 +17,7 @@
 - [Outbox 패턴](outbox-pattern)
     - [채널 디스패치 (패턴 B 상세)](outbox-channel-dispatch)
 - [메시지 전달 보장 + dedupe](message-delivery-and-dedupe)
+- [결제 복구 모델](payment-recovery-model)
 - [PG 결제 확인 흐름](pg-confirm-flow)
 - [분산 트레이싱](trace-propagation)
 
