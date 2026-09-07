@@ -96,6 +96,19 @@ flowchart LR
 - 출력 포트 (`port.out`) 는 의존성 역전 인터페이스. application 이 정의, infrastructure 가 구현
 - AOP·이벤트 발행 같은 횡단 관심사는 `core` 또는 `infrastructure/listener` 에서만
 
+### 빌드가 강제하는 규칙
+
+위 규칙 중 코드 구조만 보고 판정할 수 있는 것은 테스트로 강제한다.
+
+|                                강제되는 규칙                                |      대응하는 핵심 규칙       |
+|:---------------------------------------------------------------------------:|:-----------------------------:|
+|                   도메인은 Spring · JPA 를 참조하지 않음                    |     도메인 → 외부 의존 0      |
+| 도메인은 `application` · `infrastructure` · `presentation` 을 참조하지 않음 |      도메인이 가장 안쪽       |
+|             `presentation` 은 `infrastructure` 를 참조하지 않음             |  presentation 은 입력 포트만  |
+|         `@Transactional` 은 `presentation` · `domain` 에 붙지 않음          |      트랜잭션 경계 위치       |
+|              `@FeignClient` 는 `infrastructure` 아래에만 존재               |    어댑터는 infrastructure    |
+|                     이름이 `*Port` 인 타입은 interface                      | 포트는 의존성 역전 인터페이스 
+
 ### 의존 방향 다이어그램
 
 ```mermaid
