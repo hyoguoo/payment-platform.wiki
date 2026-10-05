@@ -178,7 +178,7 @@ sequenceDiagram
 
     rect rgba(220, 240, 200, 0.22)
         Note over W,Outbox: TX_B — 결과 반영 (자체 @Transactional)
-        W ->> Inbox: UPDATE status=APPROVED,<br/>stored_status_result=<벤더 응답 JSON><br/>WHERE id=? AND status=IN_PROGRESS
+        W ->> Inbox: UPDATE status=APPROVED,<br/>stored_status_result=<벤더 응답 JSON><br/>WHERE order_id=? AND status=IN_PROGRESS
         W ->> Outbox: INSERT row<br/>{topic: payment.events.confirmed,<br/>payload: APPROVED + amount + approvedAt,<br/>processed_at: NULL}
         Note over W,Outbox: TX_B COMMIT
     end

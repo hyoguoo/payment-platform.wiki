@@ -19,6 +19,7 @@
 - [메시지 전달 보장 + dedupe](message-delivery-and-dedupe)
 - [결제 복구 모델](payment-recovery-model)
 - [PG 결제 확인 흐름](pg-confirm-flow)
+    - [MySQL Index Merge 데드락](pg-inbox-index-merge-deadlock)
 - [분산 트레이싱](trace-propagation)
 
 ---
@@ -62,4 +63,5 @@
 
 ## 📊 벤치마크
 
-[Benchmark-Report](Benchmark-Report)
+- [동기·비동기 전환 (Phase 5)](Benchmark-Report)
+- [MSA 데드락·완료 지연 개선](pg-inbox-index-merge-deadlock)
