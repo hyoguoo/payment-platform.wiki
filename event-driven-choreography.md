@@ -222,12 +222,13 @@ flowchart LR
 |    `payment.events.confirmed`    |  orderId  |   같은 주문의 결과 회신은 항상 발행 순으로 소비   |
 | `payment.events.stock-committed` | productId |   같은 상품의 재고 사실은 항상 발행 순으로 소비   |
 
-### 싱글 스레드 기반 처리 (max.poll.records 내 순서 보존)
+### 파티션당 한 스레드 처리 (max.poll.records 내 순서 보존)
 
-Spring Kafka 기본 consumer 카프카 리스너는 하나의 스레드에서만 메시지를 처리하므로, 다른 스레드가 같은 키를 먼저 처리할 수 없어 순서가 보장된다.
+Spring Kafka 리스너 컨테이너는 파티션 하나를 스레드 하나에만 배정하므로, 다른 스레드가 같은 키를 먼저 처리할 수 없어 순서가 보장된다.
 
-- 추가 concurrency 설정 없이 기본 single thread per partition 을 유지
-- 처리량 부족 시 멀티 thread per partition 모델 (Spring Kafka 의 `concurrency` > 파티션 수, 또는 `BatchListener` + 사용자 분배) 을 도입 고려 가능
+- 결과 소비(`payment.events.confirmed`)와 PG 명령 소비(`payment.commands.confirm`)는 `concurrency`를 파티션 수와 같은 3으로 설정 -> 파티션마다 스레드 하나 ([결제 처리량 측정과 병목 개선](payment-throughput))
+- 재고 확정 소비(`payment.events.stock-committed`)와 PG 명령 DLQ 소비는 기본값(스레드 1개) 유지
+- 파티션 수보다 많은 스레드는 배정받을 파티션이 없음 -> 처리량을 더 늘리려면 파티션 수도 함께 증설 필요
 
 ---
 

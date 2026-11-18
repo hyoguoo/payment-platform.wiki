@@ -20,6 +20,7 @@
 - [결제 복구 모델](payment-recovery-model)
 - [PG 결제 확인 흐름](pg-confirm-flow)
     - [MySQL Index Merge 데드락](pg-inbox-index-merge-deadlock)
+    - [결제 처리량 측정과 병목 개선](payment-throughput)
 - [분산 트레이싱](trace-propagation)
 
 ---
@@ -65,3 +66,4 @@
 
 - [동기·비동기 전환 (Phase 5)](Benchmark-Report)
 - [MSA 데드락·완료 지연 개선](pg-inbox-index-merge-deadlock)
+- [MSA 결제 처리 병목 개선](payment-throughput)

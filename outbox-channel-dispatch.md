@@ -37,11 +37,11 @@ pg-service는 작업 큐 (inbox 채널)와 발행 큐 (outbox 채널)를 활용�
 flowchart LR
     Consumer[Kafka consumer 스레드<br/>OTel context 캡처]
     InboxCh[PgInboxChannel<br/>작업 큐<br/>LinkedBlockingQueue cap=1024]
-    InboxWorker[PgInboxImmediateWorker<br/>VT Worker 5개]
+    InboxWorker[PgInboxImmediateWorker<br/>VT Worker 64개 = 벤더 동시 호출 상한]
     PollInbox[PgInboxPollingWorker<br/>PENDING 60s, IN_PROGRESS 60s]
     Vendor[PG 벤더 HTTP]
     OutboxCh[PgOutboxChannel<br/>발행 큐<br/>LinkedBlockingQueue cap=1024]
-    OutboxWorker[PgOutboxImmediateWorker<br/>VT consumer loop]
+    OutboxWorker[PgOutboxImmediateWorker<br/>VT Worker 8개 = 동시 발행 상한]
     Relay[PgOutboxRelayService.relay]
     PollOutbox[PgOutboxPollingWorker<br/>processed_at NULL 폴백]
     Consumer -->|offer InboxJob| InboxCh
@@ -54,11 +54,19 @@ flowchart LR
     OutboxWorker --> Relay
 ```
 
+### Worker 수와 동시 처리 상한
+
+Worker는 큐에서 꺼낸 작업을 자기 스레드에서 직접 처리하므로, Worker 수가 곧 동시 처리 상한이다.
+
+- 작업마다 새 가상 스레드에 넘기는 구조에서는 Worker 수와 관계없이 동시 실행 수 제한 없음 -> 벤더가 느려지면 동시 요청과 DB 커넥션 대기가 계속 증가
+- 기본값 64개·8개는 로컬 부하 측정(Fake PG 응답 100~300ms, 초당 160건)에서 정한 값 ([결제 처리량 측정과 병목 개선](payment-throughput))
+- 실제 PG의 동시 요청 한도가 64개보다 낮으면 그 한도에 맞춰 축소 필요
+
 ---
 
 ## 큐 워커와 폴링 워커의 중복 처리 방지 (동시성 제어)
 
-Immediate Worker 와 Polling Worker 가 간발의 차이로 동시에 같은 결제 건에 접근할 경우, 다음 두 가지 안전장치를 통해 중복 승인 (결제)을 완벽하게 차단한다.
+Immediate Worker 와 Polling Worker 가 간발의 차이로 동시에 같은 결제 건에 접근할 경우, 다음 세 가지 안전장치를 통해 중복 승인 (결제)을 완벽하게 차단한다.
 
 1. 시간 격리 (Time Separation)
     - Polling Worker는 단순히 `PENDING` 상태의 모든 row 를 가져오지 않고, 생성된 지 60초가 지난 (좀비 임계치) 데이터만 조회
@@ -68,6 +76,10 @@ Immediate Worker 와 Polling Worker 가 간발의 차이로 동시에 같은 결
         - 두 워커 모두 진입 시 `SELECT ... WHERE status = 'PENDING' FOR UPDATE SKIP LOCKED` 쿼리를 실행해 단 1개의 스레드만 락을 획득
     - 락을 먼저 획득한 워커는 상태를 `IN_PROGRESS`로 변경
     - 락 획득에 실패한 (늦은) 워커는 대기하지 않고 즉시 해당 건을 무시 (Skip)하며, 이후 다시 시도하더라도 이미 상태가 `PENDING`이 아니므로 갱신에 실패하여 중복 처리가 원천 차단
+3. 큐에서 오래 기다린 작업 건너뜀
+    - Immediate Worker는 큐에서 정체 기준(PENDING·IN_PROGRESS 회수 기준 중 짧은 쪽, 기본 60초) 이상 기다린 작업을 처리하지 않고 건너뜀
+    - 그사이 Polling Worker가 같은 행을 회수해 벤더를 호출하고 있을 수 있음 -> 큐 Worker가 `IN_PROGRESS`를 보고 정체 회수에 들어가면 벤더를 한 번 더 호출
+    - 건너뛴 작업은 상태에 맞는 회수 기준이 지나면 Polling Worker가 처리하고, 건너뛴 건수는 `pg_inbox.stale_job_skipped_total`로 확인
 
 ---
 
@@ -95,7 +107,7 @@ Immediate Worker 와 Polling Worker 가 간발의 차이로 동시에 같은 결
 |                             키                             | 기본값 |                          의미                          |
 |:----------------------------------------------------------:|:------:|:------------------------------------------------------:|
 |                `pg.inbox.channel.capacity`                 |  1024  |   `PgInboxChannel` 의 `LinkedBlockingQueue` capacity   |
-|              `pg.inbox.channel.worker-count`               |   5    |         `PgInboxImmediateWorker` VT Worker 수          |
+|              `pg.inbox.channel.worker-count`               |   64   | `PgInboxImmediateWorker` VT Worker 수 = 벤더 동시 호출 상한 |
 |     `pg.scheduler.inbox-polling-worker.fixed-delay-ms`     |  5000  |        `PgInboxPollingWorker` `@Scheduled` 주기        |
 |       `pg.scheduler.inbox-polling-worker.batch-size`       |   10   |            한 번 polling 에서 회수할 row 수            |
 |   `pg.scheduler.inbox-polling-worker.pending-timeout-ms`   | 60000  |  PENDING 잔존 임계 — `received_at < now - threshold`   |
@@ -106,7 +118,7 @@ Immediate Worker 와 Polling Worker 가 간발의 차이로 동시에 같은 결
 |                      키                      | 기본값 |                        의미                         |
 |:--------------------------------------------:|:------:|:---------------------------------------------------:|
 |         `pg.outbox.channel.capacity`         |  1024  | `PgOutboxChannel` 의 `LinkedBlockingQueue` capacity |
-|       `pg.outbox.channel.worker-count`       |   1    |       `PgOutboxImmediateWorker` VT Worker 수        |
+|       `pg.outbox.channel.worker-count`       |   8    | `PgOutboxImmediateWorker` VT Worker 수 = 동시 발행 상한 |
 | `pg.scheduler.polling-worker.fixed-delay-ms` |  2000  |      `PgOutboxPollingWorker` `@Scheduled` 주기      |
 |   `pg.scheduler.polling-worker.batch-size`   |   10   |          한 번 polling 에서 픽업할 row 수           |
 

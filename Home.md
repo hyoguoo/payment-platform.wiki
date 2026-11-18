@@ -22,6 +22,7 @@
 - [결제 복구 모델](payment-recovery-model) — 멈춘 결제를 되살리는 복구 스케줄러, 되돌리기의 도착지, 덮어쓰기를 막는 두 자리
 - [PG 결제 확인 흐름](pg-confirm-flow) — pg-service 가 확인 명령 한 건을 받아 결과 이벤트로 회신하는 한 사이클
 - [MySQL Index Merge 데드락](pg-inbox-index-merge-deadlock) — 서로 다른 주문의 UPDATE 충돌 재현, 복합 인덱스 교체와 완료 p99 개선
+- [결제 처리량 측정과 병목 개선](payment-throughput) — 단일 스레드 소비 병목을 측정으로 찾고 Worker 수를 조정해 처리 한계 상향
 - [분산 트레이싱](trace-propagation) — OTel + Kafka 헤더 + 가상 스레드 컨텍스트 전파
 
 ---
@@ -43,3 +44,4 @@
 
 - [Benchmark-Report](Benchmark-Report) — Phase 5 모놀리스의 Sync vs Async 전략 TPS·레이턴시 정량 비교
 - [MSA 승인 결과 저장 데드락 개선](pg-inbox-index-merge-deadlock) — 완료 p99 73.10초 → 9.28초, payment·PG 각 2대 / 주 부하 40건/초 / 각 조건 1회
+- [MSA 결제 처리 병목 개선](payment-throughput) — 처리 한계 초당 120~140건 → 180~200건, 로컬 단일 장비 / 요청 속도별 3분 / 회차당 1회
